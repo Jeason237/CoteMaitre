@@ -2,15 +2,12 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   CheckCircle2,
   Clock,
-  Copy,
   Crown,
-  Download,
   Globe,
   RefreshCw,
   Save,
   Scale,
   Search,
-  Send,
   ShieldCheck,
   TrendingUp,
   UserPlus,
@@ -160,9 +157,6 @@ export function AdminDashboard({
   const [socialDraft, setSocialDraft] = useState<SiteSettings>(siteSettings);
   const [socialError, setSocialError] = useState<string | null>(null);
   const [socialSavedOk, setSocialSavedOk] = useState(false);
-  const [copiedMiniAppUrl, setCopiedMiniAppUrl] = useState(false);
-  const miniAppUrl =
-    typeof window !== 'undefined' ? window.location.origin : 'https://cotemaitre.onrender.com';
 
   useEffect(() => {
     setSocialDraft(siteSettings);
@@ -1398,93 +1392,6 @@ export function AdminDashboard({
             </button>
           </div>
         </form>
-      )}
-
-      {section === 'reseaux' && (
-        <div className="bg-[#0B1220]/90 border border-slate-800/90 rounded-xl p-5 sm:p-6 space-y-4 max-w-3xl">
-          <div className="flex items-start gap-3">
-            <div className="w-9 h-9 rounded-lg bg-sky-500/15 border border-sky-500/30 text-sky-300 flex items-center justify-center shrink-0">
-              <Send className="w-4 h-4" />
-            </div>
-            <div>
-              <h2 className="text-base font-semibold text-white">Mini App Telegram</h2>
-              <p className="text-xs text-slate-400 mt-1 leading-relaxed">
-                Le site s’adapte automatiquement lorsqu’il est ouvert depuis Telegram (bouton Retour natif, zones sûres écran et barre tactile en bas).
-              </p>
-            </div>
-          </div>
-
-          <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 p-3 rounded-lg bg-slate-950/80 border border-slate-800">
-            <code className="flex-1 text-xs font-mono text-emerald-300 truncate">{miniAppUrl}</code>
-            <button
-              type="button"
-              onClick={() => {
-                void navigator.clipboard?.writeText(miniAppUrl);
-                setCopiedMiniAppUrl(true);
-                window.setTimeout(() => setCopiedMiniAppUrl(false), 2500);
-              }}
-              className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-slate-800 hover:bg-slate-700 text-white transition-colors cursor-pointer shrink-0"
-            >
-              <Copy className="w-3.5 h-3.5" />
-              {copiedMiniAppUrl ? 'Lien copié' : 'Copier l’URL Web App'}
-            </button>
-          </div>
-
-          <ol className="text-xs text-slate-300 space-y-1.5 list-decimal list-inside leading-relaxed">
-            <li>Sur Telegram, ouvrez <strong>@BotFather</strong> et créez un bot avec <code className="font-mono text-slate-200">/newbot</code> (ou choisissez votre bot existant).</li>
-            <li>Pour afficher le bouton <strong>Ouvrir</strong> sur le profil du bot et dans la liste de discussions : ouvrez <code className="font-mono text-slate-200">/mybots</code> → votre bot → <strong>Bot Settings</strong> → <strong>Configure Mini App</strong> → <strong>Enable Mini App</strong>, puis collez l’URL Web App ci-dessus (en plus de <strong>Menu Button</strong> pour le bouton dans le chat).</li>
-            <li>Ajoutez aussi le domaine Render dans Firebase Console (Authentication → Domaines autorisés).</li>
-          </ol>
-
-          <div className="pt-2 border-t border-slate-800/80 space-y-3">
-            <p className="text-xs font-semibold text-white">
-              Visuels prêts pour @BotFather (CoteMaître avec ballon)
-            </p>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="flex items-center gap-3 p-3 rounded-xl bg-slate-950/75 border border-slate-800">
-                <img
-                  src="/telegram-botpic-512.png"
-                  alt="Avatar Bot Telegram 512x512"
-                  className="w-14 h-14 rounded-full object-cover border border-slate-700 shrink-0"
-                />
-                <div className="min-w-0 flex-1 space-y-1.5">
-                  <p className="text-xs font-medium text-slate-200 truncate">
-                    Avatar Botpic · 512×512 px
-                  </p>
-                  <a
-                    href="/telegram-botpic-512.png"
-                    download="cotemaitre-botpic-512.png"
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-400 hover:bg-emerald-300 text-slate-950 text-[11px] font-semibold transition-colors"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    Télécharger PNG
-                  </a>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-3 p-3 rounded-xl bg-slate-950/75 border border-slate-800">
-                <img
-                  src="/telegram-banner-640x360.jpg"
-                  alt="Bannière Mini App Telegram 640x360"
-                  className="w-20 h-[45px] rounded-lg object-cover border border-slate-700 shrink-0"
-                />
-                <div className="min-w-0 flex-1 space-y-1.5">
-                  <p className="text-xs font-medium text-slate-200 truncate">
-                    Bannière /newapp · 640×360 px
-                  </p>
-                  <a
-                    href="/telegram-banner-640x360.jpg"
-                    download="cotemaitre-banner-640x360.jpg"
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-400 hover:bg-emerald-300 text-slate-950 text-[11px] font-semibold transition-colors"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    Télécharger JPG
-                  </a>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
       )}
     </div>
   );

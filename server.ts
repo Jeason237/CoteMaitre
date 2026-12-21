@@ -3601,38 +3601,6 @@ app.get('/referral-share.jpg', (_req, res) => {
   res.status(404).end();
 });
 
-app.get('/telegram-botpic-512.png', (_req, res) => {
-  const candidates = [
-    path.resolve(__dirname, 'public', 'telegram-botpic-512.png'),
-    path.resolve(__dirname, 'dist', 'telegram-botpic-512.png'),
-  ];
-  for (const filePath of candidates) {
-    if (fs.existsSync(filePath)) {
-      res.setHeader('Content-Type', 'image/png');
-      res.setHeader('Cache-Control', 'public, max-age=86400');
-      res.sendFile(filePath);
-      return;
-    }
-  }
-  res.status(404).end();
-});
-
-app.get('/telegram-banner-640x360.jpg', (_req, res) => {
-  const candidates = [
-    path.resolve(__dirname, 'public', 'telegram-banner-640x360.jpg'),
-    path.resolve(__dirname, 'dist', 'telegram-banner-640x360.jpg'),
-  ];
-  for (const filePath of candidates) {
-    if (fs.existsSync(filePath)) {
-      res.setHeader('Content-Type', 'image/jpeg');
-      res.setHeader('Cache-Control', 'public, max-age=86400');
-      res.sendFile(filePath);
-      return;
-    }
-  }
-  res.status(404).end();
-});
-
 app.get('/r/:code', async (req, res) => {
   const code = typeof req.params.code === 'string' ? req.params.code.trim() : '';
   if (!/^ref_[1-9][0-9]{1,19}$/.test(code)) {
