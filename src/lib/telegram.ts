@@ -36,15 +36,19 @@ interface TelegramWebApp {
   platform?: string;
   version?: string;
   isExpanded?: boolean;
+  isFullscreen?: boolean;
   viewportHeight?: number;
   viewportStableHeight?: number;
   safeAreaInset?: TelegramSafeAreaInset;
   contentSafeAreaInset?: TelegramSafeAreaInset;
   BackButton?: TelegramBackButton;
   HapticFeedback?: TelegramHapticFeedback;
+  isVersionAtLeast?: (version: string) => boolean;
   ready: () => void;
   expand: () => void;
   close: () => void;
+  requestFullscreen?: () => void;
+  exitFullscreen?: () => void;
   setHeaderColor?: (color: string) => void;
   setBackgroundColor?: (color: string) => void;
   setBottomBarColor?: (color: string) => void;
@@ -95,7 +99,11 @@ export function isTelegramMobileWebView(): boolean {
   const tg = getWebApp();
   if (!tg || !isTelegramMiniApp()) return false;
   const p = (tg.platform || '').toLowerCase();
-  return p === 'android' || p === 'ios' || p === 'android_x';
+  if (p === 'android' || p === 'ios' || p === 'android_x') return true;
+  if (p === 'tdesktop' || p === 'macos' || p === 'web' || p === 'weba' || p === 'webk') {
+    return false;
+  }
+  return typeof window !== 'undefined' && window.innerWidth < 768;
 }
 
 export function getTelegramUser(): TelegramLaunchUser | null {
@@ -125,11 +133,33 @@ function applyTelegramSafeAreaCss(tg: TelegramWebApp): void {
   const totalTop = Math.max(0, Math.round(sysTop + contentTop));
   const totalBottom = Math.max(0, Math.round(sysBottom + contentBottom));
 
-  root.style.setProperty('--tg-safe-top', totalTop > 0 ? `${totalTop}px` : 'env(safe-area-inset-top, 0px)');
+  root.classList.toggle('tg-fullscreen', Boolean(tg.isFullscreen));
+
+  if (totalTop > 0) {
+    root.style.setProperty('--tg-safe-top', `${totalTop}px`);
+  } else if (tg.isFullscreen && isTelegramMobileWebView()) {
+    // Fallback while WebView finishes reporting Bot API 8.0 contentSafeAreaInset
+    root.style.setProperty('--tg-safe-top', 'max(env(safe-area-inset-top, 0px), 52px)');
+  } else {
+    root.style.setProperty('--tg-safe-top', 'env(safe-area-inset-top, 0px)');
+  }
+
   root.style.setProperty(
     '--tg-safe-bottom',
     totalBottom > 0 ? `${totalBottom}px` : 'env(safe-area-inset-bottom, 0px)',
   );
+}
+
+function tryEnterTelegramFullscreen(tg: TelegramWebApp): void {
+  if (!isTelegramMobileWebView()) return;
+  const supportsApi8 = tg.isVersionAtLeast ? tg.isVersionAtLeast('8.0') : true;
+  if (!supportsApi8 || typeof tg.requestFullscreen !== 'function') return;
+  if (tg.isFullscreen) return;
+  try {
+    tg.requestFullscreen();
+  } catch {
+    // Ignore on unsupported clients; expand() fallback remains active
+  }
 }
 
 export function initTelegramMiniApp(): () => void {
@@ -146,6 +176,7 @@ export function initTelegramMiniApp(): () => void {
     tg.setBackgroundColor?.('#050810');
     tg.setBottomBarColor?.('#050810');
     tg.disableVerticalSwipes?.();
+    tryEnterTelegramFullscreen(tg);
   } catch {
     // older Telegram client versions may omit newer WebApp methods
   }
@@ -153,14 +184,31 @@ export function initTelegramMiniApp(): () => void {
   const syncLayout = () => applyTelegramSafeAreaCss(tg);
   syncLayout();
 
+  // Retry once after initial sheet animation so mobile clients apply expand + fullscreen reliably
+  const retryTimer = window.setTimeout(() => {
+    try {
+      if (!tg.isExpanded) tg.expand();
+      tg.disableVerticalSwipes?.();
+      tryEnterTelegramFullscreen(tg);
+    } catch {
+      // ignore
+    }
+    syncLayout();
+  }, 150);
+
   tg.onEvent?.('viewportChanged', syncLayout);
   tg.onEvent?.('safeAreaChanged', syncLayout);
   tg.onEvent?.('contentSafeAreaChanged', syncLayout);
+  tg.onEvent?.('fullscreenChanged', syncLayout);
+  tg.onEvent?.('fullscreenFailed', syncLayout);
 
   return () => {
+    window.clearTimeout(retryTimer);
     tg.offEvent?.('viewportChanged', syncLayout);
     tg.offEvent?.('safeAreaChanged', syncLayout);
     tg.offEvent?.('contentSafeAreaChanged', syncLayout);
+    tg.offEvent?.('fullscreenChanged', syncLayout);
+    tg.offEvent?.('fullscreenFailed', syncLayout);
   };
 }
 

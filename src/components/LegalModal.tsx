@@ -30,7 +30,7 @@ export function LegalModal({ activeTab, contactEmail, onChangeTab, onClose }: Le
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-center justify-center px-4 pt-[calc(1rem+var(--tg-safe-top))] pb-[calc(1rem+var(--tg-safe-bottom))] bg-black/75 backdrop-blur-sm"
       role="dialog"
       aria-modal="true"
       aria-labelledby="legal-modal-title"
