@@ -2,7 +2,7 @@ import { LogOut } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { PLAN_META } from '../types/sports';
 
-export type NavTab = 'pronostics' | 'abonnement' | 'admin';
+export type NavTab = 'pronostics' | 'abonnement' | 'admin' | 'parrainage';
 
 interface HeaderProps {
   activeTab: NavTab;

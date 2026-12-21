@@ -865,6 +865,32 @@ const TELEGRAM_SESSION_SECRET =
   process.env.SESSION_SECRET?.trim() || crypto.randomBytes(32).toString('hex');
 const TELEGRAM_SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const TELEGRAM_SUBSCRIPTION_PERIOD_MS = 30 * 24 * 60 * 60 * 1000;
+const TELEGRAM_REFERRAL_TARGET = 5;
+
+let cachedTelegramBotUsername: string | null =
+  process.env.TELEGRAM_BOT_USERNAME?.trim().replace(/^@/, '') || null;
+let lastBotUsernameLookupAt = 0;
+
+async function resolveTelegramBotUsername(): Promise<string | null> {
+  if (cachedTelegramBotUsername) return cachedTelegramBotUsername;
+  const botToken = process.env.TELEGRAM_BOT_TOKEN?.trim();
+  if (!botToken) return null;
+  if (Date.now() - lastBotUsernameLookupAt < 5 * 60 * 1000) return null;
+  lastBotUsernameLookupAt = Date.now();
+  try {
+    const res = await fetch(`https://api.telegram.org/bot${botToken}/getMe`);
+    if (!res.ok) return null;
+    const data = (await res.json()) as { ok?: boolean; result?: { username?: string } };
+    const uname = data?.result?.username?.trim().replace(/^@/, '');
+    if (data?.ok && uname) {
+      cachedTelegramBotUsername = uname;
+      return uname;
+    }
+  } catch {
+    // non-fatal; retry after cooldown
+  }
+  return null;
+}
 
 interface TelegramUserRecord {
   uid: string;
@@ -880,6 +906,14 @@ interface TelegramUserRecord {
   authProvider: 'telegram';
   hasUsedIntroOffer: boolean;
   subscriptionEndsAt: string | null;
+  referredByUid?: string | null;
+  referralJoinedAt?: string | null;
+  referralPaidCounted?: boolean;
+  referralPaidAt?: string | null;
+  referralCyclePaidCount?: number;
+  totalPaidReferrals?: number;
+  availableProRewards?: number;
+  claimedProRewards?: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -945,6 +979,35 @@ function normalizeTelegramUserRecord(rec: TelegramUserRecord): {
     }
   }
 
+  if (
+    typeof next.referralCyclePaidCount !== 'number' ||
+    !Number.isFinite(next.referralCyclePaidCount) ||
+    next.referralCyclePaidCount < 0
+  ) {
+    next.referralCyclePaidCount = 0;
+  }
+  if (
+    typeof next.totalPaidReferrals !== 'number' ||
+    !Number.isFinite(next.totalPaidReferrals) ||
+    next.totalPaidReferrals < 0
+  ) {
+    next.totalPaidReferrals = 0;
+  }
+  if (
+    typeof next.availableProRewards !== 'number' ||
+    !Number.isFinite(next.availableProRewards) ||
+    next.availableProRewards < 0
+  ) {
+    next.availableProRewards = 0;
+  }
+  if (
+    typeof next.claimedProRewards !== 'number' ||
+    !Number.isFinite(next.claimedProRewards) ||
+    next.claimedProRewards < 0
+  ) {
+    next.claimedProRewards = 0;
+  }
+
   return { record: next, changed };
 }
 
@@ -957,7 +1020,7 @@ interface VerifiedTelegramIdentity {
 }
 
 function verifyTelegramInitData(initData: string):
-  | { status: 'ok'; user: VerifiedTelegramIdentity }
+  | { status: 'ok'; user: VerifiedTelegramIdentity; startParam?: string }
   | { status: 'unconfigured'; parsedUser: Record<string, unknown> | null }
   | { status: 'invalid' } {
   const params = new URLSearchParams(initData);
@@ -1021,6 +1084,9 @@ function verifyTelegramInitData(initData: string):
   const fullName = [firstName, lastName].filter(Boolean).join(' ').trim();
   const displayName = (fullName || (username ? `@${username}` : `Telegram ${parsedUser.id}`)).slice(0, 80);
 
+  const rawStartParam = params.get('start_param')?.trim() || '';
+  const startParam = /^ref_[1-9][0-9]{1,19}$/.test(rawStartParam) ? rawStartParam : undefined;
+
   return {
     status: 'ok',
     user: {
@@ -1030,6 +1096,7 @@ function verifyTelegramInitData(initData: string):
       username: username || undefined,
       displayName,
     },
+    startParam,
   };
 }
 
@@ -3062,6 +3129,79 @@ app.post('/api/telegram/verify', (req, res) => {
   });
 });
 
+function parseReferralCode(raw: unknown): number | null {
+  if (typeof raw !== 'string') return null;
+  const match = raw.trim().match(/^ref_([1-9][0-9]{1,19})$/);
+  if (!match) return null;
+  const num = Number(match[1]);
+  return Number.isSafeInteger(num) && num > 0 ? num : null;
+}
+
+function escapeHtmlAttr(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function buildTelegramReferralStatus(record: TelegramUserRecord, botUsername: string | null) {
+  const referrals = Array.from(telegramUsers.values())
+    .filter((u) => u.referredByUid === record.uid)
+    .sort((a, b) => {
+      const ta = new Date(a.referralJoinedAt || a.createdAt).getTime() || 0;
+      const tb = new Date(b.referralJoinedAt || b.createdAt).getTime() || 0;
+      return tb - ta;
+    })
+    .slice(0, 50)
+    .map((u) => ({
+      uid: u.uid,
+      displayName: u.displayName,
+      telegramUsername: u.telegramUsername,
+      joinedAt: u.referralJoinedAt || u.createdAt,
+      paid: Boolean(u.referralPaidCounted),
+      paidAt: u.referralPaidAt || null,
+    }));
+
+  return {
+    referralCode: `ref_${record.telegramId}`,
+    botUsername,
+    cycleCount: Math.max(0, Math.min(TELEGRAM_REFERRAL_TARGET - 1, record.referralCyclePaidCount ?? 0)),
+    cycleTarget: TELEGRAM_REFERRAL_TARGET,
+    totalInvited: referrals.length,
+    totalPaidReferrals: record.totalPaidReferrals ?? 0,
+    availableProRewards: record.availableProRewards ?? 0,
+    claimedProRewards: record.claimedProRewards ?? 0,
+    referrals,
+  };
+}
+
+function creditReferrerForPaidSubscription(invitee: TelegramUserRecord, nowIso: string): boolean {
+  if (!invitee.referredByUid || invitee.referralPaidCounted) return false;
+  if (invitee.referredByUid === invitee.uid) return false;
+  const rawReferrer = telegramUsers.get(invitee.referredByUid);
+  if (!rawReferrer) return false;
+
+  const { record: referrer } = normalizeTelegramUserRecord(rawReferrer);
+  const nextCycleTotal = (referrer.referralCyclePaidCount ?? 0) + 1;
+  const earnedPasses = Math.floor(nextCycleTotal / TELEGRAM_REFERRAL_TARGET);
+  const remainder = nextCycleTotal % TELEGRAM_REFERRAL_TARGET;
+
+  const updatedReferrer: TelegramUserRecord = {
+    ...referrer,
+    referralCyclePaidCount: remainder,
+    totalPaidReferrals: (referrer.totalPaidReferrals ?? 0) + 1,
+    availableProRewards: (referrer.availableProRewards ?? 0) + earnedPasses,
+    updatedAt: nowIso,
+  };
+  telegramUsers.set(updatedReferrer.uid, updatedReferrer);
+
+  invitee.referralPaidCounted = true;
+  invitee.referralPaidAt = nowIso;
+  return true;
+}
+
 app.post('/api/telegram/auth', (req, res) => {
   const initData = typeof req.body?.initData === 'string' ? req.body.initData.trim() : '';
   if (!initData) {
@@ -3090,12 +3230,25 @@ app.post('/api/telegram/auth', (req, res) => {
   const today = nowIso.slice(0, 10);
   const existing = telegramUsers.get(uid);
 
+  const referrerTgId =
+    parseReferralCode(check.startParam) ?? parseReferralCode(req.body?.startParam);
+  const candidateReferrerUid =
+    referrerTgId && referrerTgId !== check.user.id && telegramUsers.has(`tg_${referrerTgId}`)
+      ? `tg_${referrerTgId}`
+      : null;
+
   let record: TelegramUserRecord;
   if (existing) {
     const normalized = normalizeTelegramUserRecord({
       ...existing,
       displayName: check.user.displayName,
       telegramUsername: check.user.username,
+      referredByUid:
+        existing.referredByUid ??
+        (!existing.referralPaidCounted && !existing.hasUsedIntroOffer ? candidateReferrerUid : null),
+      referralJoinedAt:
+        existing.referralJoinedAt ??
+        (!existing.referredByUid && !existing.hasUsedIntroOffer && candidateReferrerUid ? nowIso : null),
       updatedAt: nowIso,
     });
     record = normalized.record;
@@ -3114,6 +3267,14 @@ app.post('/api/telegram/auth', (req, res) => {
       authProvider: 'telegram',
       hasUsedIntroOffer: false,
       subscriptionEndsAt: null,
+      referredByUid: candidateReferrerUid,
+      referralJoinedAt: candidateReferrerUid ? nowIso : null,
+      referralPaidCounted: false,
+      referralPaidAt: null,
+      referralCyclePaidCount: 0,
+      totalPaidReferrals: 0,
+      availableProRewards: 0,
+      claimedProRewards: 0,
       createdAt: nowIso,
       updatedAt: nowIso,
     };
@@ -3161,9 +3322,65 @@ app.post('/api/telegram/plan', (req, res) => {
     subscriptionEndsAt: nextEndsAt,
     updatedAt: nowIso,
   };
+  if (nextPlan === 'pro') {
+    creditReferrerForPaidSubscription(updated, nowIso);
+  }
   telegramUsers.set(updated.uid, updated);
   saveTelegramUsersToDisk();
   res.json({ profile: updated });
+});
+
+app.get('/api/telegram/referral', async (req, res) => {
+  const record = verifyTelegramBearerToken(req.headers.authorization);
+  if (!record) {
+    res.status(401).json({ error: 'Session Telegram expirée.' });
+    return;
+  }
+  const botUsername = await resolveTelegramBotUsername();
+  res.json(buildTelegramReferralStatus(record, botUsername));
+});
+
+app.post('/api/telegram/referral/activate', async (req, res) => {
+  const record = verifyTelegramBearerToken(req.headers.authorization);
+  if (!record) {
+    res.status(401).json({ error: 'Session Telegram expirée.' });
+    return;
+  }
+
+  const available = record.availableProRewards ?? 0;
+  if (available <= 0) {
+    res.status(400).json({
+      error: 'Aucun mois Pro gratuit disponible pour le moment. Invitez 5 abonnés payants pour en débloquer un.',
+    });
+    return;
+  }
+
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const currentEndsMs =
+    record.plan === 'pro' && record.subscriptionEndsAt
+      ? new Date(record.subscriptionEndsAt).getTime()
+      : 0;
+  const baseMs = Number.isFinite(currentEndsMs) && currentEndsMs > nowMs ? currentEndsMs : nowMs;
+  const nextEndsAt = new Date(baseMs + TELEGRAM_SUBSCRIPTION_PERIOD_MS).toISOString();
+
+  const updated: TelegramUserRecord = {
+    ...record,
+    plan: 'pro',
+    hasUsedIntroOffer: true,
+    subscriptionEndsAt: nextEndsAt,
+    availableProRewards: available - 1,
+    claimedProRewards: (record.claimedProRewards ?? 0) + 1,
+    updatedAt: nowIso,
+  };
+  telegramUsers.set(updated.uid, updated);
+  saveTelegramUsersToDisk();
+
+  const botUsername = await resolveTelegramBotUsername();
+  res.json({
+    profile: updated,
+    referral: buildTelegramReferralStatus(updated, botUsername),
+  });
 });
 
 app.post('/api/telegram/bankroll', (req, res) => {
@@ -3364,6 +3581,84 @@ app.get('/api/predictions/slate', async (req, res) => {
         : rec;
     }),
   });
+});
+
+app.get('/referral-share.jpg', (_req, res) => {
+  const candidates = [
+    path.resolve(__dirname, 'public', 'referral-share.jpg'),
+    path.resolve(__dirname, 'dist', 'referral-share.jpg'),
+    path.resolve(__dirname, 'src', 'assets', 'images', 'referral_share_card_1797856750755.jpg'),
+  ];
+  for (const filePath of candidates) {
+    if (fs.existsSync(filePath)) {
+      res.setHeader('Content-Type', 'image/jpeg');
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.sendFile(filePath);
+      return;
+    }
+  }
+  res.status(404).end();
+});
+
+app.get('/r/:code', async (req, res) => {
+  const code = typeof req.params.code === 'string' ? req.params.code.trim() : '';
+  if (!/^ref_[1-9][0-9]{1,19}$/.test(code)) {
+    res.redirect(302, '/');
+    return;
+  }
+
+  const host = req.get('host') || 'localhost:3000';
+  const proto = req.protocol === 'https' || host.includes('onrender.com') || host.includes('.run.app') ? 'https' : req.protocol;
+  const origin = `${proto}://${host}`;
+  const ogImageUrl = `${origin}/referral-share.jpg`;
+  const botUsername = await resolveTelegramBotUsername();
+  const targetUrl = botUsername
+    ? `https://t.me/${botUsername}?startapp=${encodeURIComponent(code)}`
+    : `${origin}/?startapp=${encodeURIComponent(code)}`;
+
+  const title = 'CoteMaître · Pronostics Football par IA sur Telegram';
+  const description =
+    'Rejoins CoteMaître sur Telegram : 1 pronostic IA gratuit chaque jour, probabilités calculées sur les grands championnats et accès Pass Pro.';
+
+  const safeOrigin = escapeHtmlAttr(origin);
+  const safeImage = escapeHtmlAttr(ogImageUrl);
+  const safeTarget = escapeHtmlAttr(targetUrl);
+  const safeShareUrl = escapeHtmlAttr(`${origin}/r/${code}`);
+
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  res.setHeader('Cache-Control', 'public, max-age=300');
+  res.send(`<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${escapeHtmlAttr(title)}</title>
+  <meta name="description" content="${escapeHtmlAttr(description)}" />
+  <meta property="og:type" content="website" />
+  <meta property="og:url" content="${safeShareUrl}" />
+  <meta property="og:title" content="${escapeHtmlAttr(title)}" />
+  <meta property="og:description" content="${escapeHtmlAttr(description)}" />
+  <meta property="og:image" content="${safeImage}" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="675" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="${escapeHtmlAttr(title)}" />
+  <meta name="twitter:description" content="${escapeHtmlAttr(description)}" />
+  <meta name="twitter:image" content="${safeImage}" />
+  <meta http-equiv="refresh" content="0;url=${safeTarget}" />
+</head>
+<body style="margin:0;background:#050810;color:#f1f5f9;font-family:system-ui,-apple-system,sans-serif;display:flex;min-height:100vh;align-items:center;justify-content:center;padding:24px;">
+  <div style="max-width:440px;width:100%;background:#0A101D;border:1px solid #1e293b;border-radius:16px;overflow:hidden;box-shadow:0 24px 60px rgba(0,0,0,0.6);">
+    <img src="${safeImage}" alt="CoteMaître" style="display:block;width:100%;height:auto;" />
+    <div style="padding:20px;">
+      <h1 style="margin:0 0 8px;font-size:20px;font-weight:700;color:#ffffff;">Cote<span style="color:#34d399;">Maître</span></h1>
+      <p style="margin:0 0 18px;font-size:14px;line-height:1.5;color:#cbd5e1;">${escapeHtmlAttr(description)}</p>
+      <a href="${safeTarget}" style="display:inline-block;padding:12px 18px;border-radius:10px;background:#34d399;color:#020617;font-size:14px;font-weight:700;text-decoration:none;">Ouvrir dans Telegram</a>
+      <a href="${safeOrigin}/" style="display:inline-block;margin-left:10px;padding:12px 14px;border-radius:10px;border:1px solid #334155;color:#cbd5e1;font-size:13px;text-decoration:none;">Voir le site</a>
+    </div>
+  </div>
+</body>
+</html>`);
 });
 
 async function startServer() {

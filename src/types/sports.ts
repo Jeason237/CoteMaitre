@@ -178,6 +178,27 @@ export interface AutomatedPrediction {
   generatedAt: string;
 }
 
+export interface TelegramReferralItem {
+  uid: string;
+  displayName: string;
+  telegramUsername?: string;
+  joinedAt: string;
+  paid: boolean;
+  paidAt?: string | null;
+}
+
+export interface TelegramReferralStatus {
+  referralCode: string;
+  botUsername: string | null;
+  cycleCount: number;
+  cycleTarget: number;
+  totalInvited: number;
+  totalPaidReferrals: number;
+  availableProRewards: number;
+  claimedProRewards: number;
+  referrals: TelegramReferralItem[];
+}
+
 export interface UserProfile {
   uid: string;
   displayName: string;
@@ -190,6 +211,11 @@ export interface UserProfile {
   authProvider?: 'google' | 'telegram';
   telegramId?: number;
   telegramUsername?: string;
+  referredByUid?: string | null;
+  referralCyclePaidCount?: number;
+  totalPaidReferrals?: number;
+  availableProRewards?: number;
+  claimedProRewards?: number;
   planUpdatedAt?: unknown;
   hasUsedIntroOffer?: boolean;
   subscriptionEndsAt?: unknown;

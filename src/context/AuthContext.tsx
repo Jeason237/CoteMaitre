@@ -21,10 +21,11 @@ import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { ADMIN_EMAIL } from '../lib/lockedPredictions';
 import {
   getTelegramInitData,
+  getTelegramStartParam,
   isTelegramMiniApp,
   isTelegramMobileWebView,
 } from '../lib/telegram';
-import type { PlanTier, UserProfile } from '../types/sports';
+import type { PlanTier, TelegramReferralStatus, UserProfile } from '../types/sports';
 
 interface AuthContextValue {
   authReady: boolean;
@@ -32,6 +33,8 @@ interface AuthContextValue {
   authMethod: 'google' | 'telegram' | null;
   user: User | null;
   profile: UserProfile | null;
+  referralStatus: TelegramReferralStatus | null;
+  loadingReferral: boolean;
   authError: string | null;
   loadingAction: boolean;
   signInWithGoogle: () => Promise<User | null>;
@@ -40,6 +43,8 @@ interface AuthContextValue {
   updateUserPlan: (plan: PlanTier) => Promise<void>;
   updateBankrollSettings: (bankroll: number, unitSize: number) => Promise<void>;
   consumeAiQuota: () => Promise<boolean>;
+  refreshReferralStatus: () => Promise<TelegramReferralStatus | null>;
+  activateReferralReward: () => Promise<boolean>;
   remainingFreeAnalyses: number;
   clearAuthError: () => void;
 }
@@ -129,6 +134,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [authMethod, setAuthMethod] = useState<'google' | 'telegram' | null>(null);
   const [user, setUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [referralStatus, setReferralStatus] = useState<TelegramReferralStatus | null>(null);
+  const [loadingReferral, setLoadingReferral] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [loadingAction, setLoadingAction] = useState(false);
 
@@ -251,43 +258,70 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [],
   );
 
-  const authenticateWithTelegram = useCallback(async (silentOnUnconfigured: boolean): Promise<UserProfile | null> => {
-    const initData = getTelegramInitData();
-    if (!initData) {
-      if (!silentOnUnconfigured) {
-        setAuthError(
-          'Ouvrez CoteMaître directement depuis votre bot Telegram pour vous connecter avec votre compte Telegram.',
-        );
+  const refreshReferralStatusWithToken = useCallback(
+    async (tokenOverride?: string | null): Promise<TelegramReferralStatus | null> => {
+      const token = tokenOverride ?? telegramTokenRef.current;
+      if (!token) return null;
+      setLoadingReferral(true);
+      try {
+        const res = await fetch('/api/telegram/referral', {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        const data = (await res.json().catch(() => null)) as TelegramReferralStatus | null;
+        if (!res.ok || !data) return null;
+        setReferralStatus(data);
+        return data;
+      } catch {
+        return null;
+      } finally {
+        setLoadingReferral(false);
       }
-      return null;
-    }
+    },
+    [],
+  );
 
-    const res = await fetch('/api/telegram/auth', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ initData }),
-    });
-    const data = (await res.json().catch(() => ({}))) as {
-      token?: string;
-      profile?: UserProfile;
-      code?: string;
-      error?: string;
-    };
-
-    if (!res.ok || !data.token || !data.profile) {
-      if (silentOnUnconfigured && data.code === 'telegram_bot_unconfigured') {
+  const authenticateWithTelegram = useCallback(
+    async (silentOnUnconfigured: boolean): Promise<UserProfile | null> => {
+      const initData = getTelegramInitData();
+      if (!initData) {
+        if (!silentOnUnconfigured) {
+          setAuthError(
+            'Ouvrez CoteMaître directement depuis votre bot Telegram pour vous connecter avec votre compte Telegram.',
+          );
+        }
         return null;
       }
-      setAuthError(data.error || 'Connexion Telegram impossible pour le moment.');
-      return null;
-    }
 
-    telegramTokenRef.current = data.token;
-    setAuthMethod('telegram');
-    setProfile(data.profile);
-    setAuthError(null);
-    return data.profile;
-  }, []);
+      const startParam = getTelegramStartParam();
+      const res = await fetch('/api/telegram/auth', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ initData, startParam }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        token?: string;
+        profile?: UserProfile;
+        code?: string;
+        error?: string;
+      };
+
+      if (!res.ok || !data.token || !data.profile) {
+        if (silentOnUnconfigured && data.code === 'telegram_bot_unconfigured') {
+          return null;
+        }
+        setAuthError(data.error || 'Connexion Telegram impossible pour le moment.');
+        return null;
+      }
+
+      telegramTokenRef.current = data.token;
+      setAuthMethod('telegram');
+      setProfile(data.profile);
+      setAuthError(null);
+      void refreshReferralStatusWithToken(data.token);
+      return data.profile;
+    },
+    [refreshReferralStatusWithToken],
+  );
 
   useEffect(() => {
     void getRedirectResult(auth).catch((err) => {
@@ -335,6 +369,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
 
       telegramTokenRef.current = null;
+      setReferralStatus(null);
       setAuthMethod('google');
       setUser(firebaseUser);
       setProfile((prev) =>
@@ -418,6 +453,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (auth.currentUser) {
         await signOut(auth);
       }
+      setReferralStatus(null);
       setAuthMethod(null);
       setProfile(null);
       setUser(null);
@@ -452,6 +488,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             throw new Error(data.error || 'Mise à jour impossible.');
           }
           setProfile(data.profile);
+          void refreshReferralStatusWithToken();
           return;
         } catch (err) {
           setAuthError(
@@ -622,6 +659,44 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, [authMethod, user, profile]);
 
+  const refreshReferralStatus = useCallback(async (): Promise<TelegramReferralStatus | null> => {
+    return refreshReferralStatusWithToken();
+  }, [refreshReferralStatusWithToken]);
+
+  const activateReferralReward = useCallback(async (): Promise<boolean> => {
+    if (!telegramTokenRef.current || loadingAction) return false;
+    setLoadingAction(true);
+    setAuthError(null);
+    try {
+      const res = await fetch('/api/telegram/referral/activate', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${telegramTokenRef.current}`,
+        },
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        profile?: UserProfile;
+        referral?: TelegramReferralStatus;
+        error?: string;
+      };
+      if (!res.ok || !data.profile) {
+        setAuthError(data.error || 'Activation du mois Pro impossible pour le moment.');
+        return false;
+      }
+      setProfile(data.profile);
+      if (data.referral) {
+        setReferralStatus(data.referral);
+      }
+      return true;
+    } catch {
+      setAuthError('Activation du mois Pro impossible pour le moment.');
+      return false;
+    } finally {
+      setLoadingAction(false);
+    }
+  }, [loadingAction]);
+
   const today = getTodayIsoDate();
   const isAdminAccount =
     Boolean(user?.emailVerified) && user?.email?.toLowerCase() === ADMIN_EMAIL.toLowerCase();
@@ -640,6 +715,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         authMethod,
         user,
         profile,
+        referralStatus,
+        loadingReferral,
         authError,
         loadingAction: loadingAction || authSyncing,
         signInWithGoogle,
@@ -648,6 +725,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         updateUserPlan,
         updateBankrollSettings,
         consumeAiQuota,
+        refreshReferralStatus,
+        activateReferralReward,
         remainingFreeAnalyses,
         clearAuthError: () => setAuthError(null),
       }}

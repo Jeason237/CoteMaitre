@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Crown, ExternalLink, LogIn, LogOut, ShieldCheck, Trophy, UserCheck } from 'lucide-react';
+import { Crown, ExternalLink, Gift, LogIn, LogOut, ShieldCheck, Trophy } from 'lucide-react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { AnimatedPitchBackdrop } from './components/AnimatedPitchBackdrop';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -34,6 +34,9 @@ const PricingView = lazy(() =>
 );
 const LegalModal = lazy(() =>
   import('./components/LegalModal').then((m) => ({ default: m.LegalModal })),
+);
+const TelegramReferralView = lazy(() =>
+  import('./components/TelegramReferralView').then((m) => ({ default: m.TelegramReferralView })),
 );
 import {
   ADMIN_EMAIL,
@@ -135,13 +138,16 @@ function MainWorkspace() {
     if (!isSignedIn && activeTab === 'abonnement') {
       setActiveTab('pronostics');
     }
+    if (!inTelegramApp && activeTab === 'parrainage') {
+      setActiveTab('pronostics');
+    }
     if (!isAdmin) {
       setUsersOverview(null);
       if (activeTab === 'admin') {
         setActiveTab('pronostics');
       }
     }
-  }, [authReady, isSignedIn, activeTab, isAdmin, showSignInPromptModal]);
+  }, [authReady, isSignedIn, inTelegramApp, activeTab, isAdmin, showSignInPromptModal]);
 
   const loadAdminUsers = useCallback(async () => {
     if (!isAdmin) return;
@@ -483,7 +489,7 @@ function MainWorkspace() {
 
         <main
           className={`flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 ${
-            inTelegramApp ? 'py-5 pb-24' : 'py-8'
+            inTelegramApp ? 'py-5 pb-8' : 'py-8'
           }`}
         >
           {authError && (
@@ -589,9 +595,27 @@ function MainWorkspace() {
               />
             </Suspense>
           )}
+          {activeTab === 'parrainage' && inTelegramApp && (
+            <Suspense
+              fallback={
+                <div className="py-12 text-center text-sm text-slate-400">
+                  Chargement de l’espace parrainage...
+                </div>
+              }
+            >
+              <TelegramReferralView
+                onBack={() => setActiveTab('pronostics')}
+                onNotice={showNotice}
+              />
+            </Suspense>
+          )}
         </main>
 
-        <footer className="border-t border-slate-800/80 bg-[#050810]/94">
+        <footer
+          className={`border-t border-slate-800/80 bg-[#050810]/94 ${
+            inTelegramApp ? 'pb-[calc(4.75rem+var(--tg-safe-bottom))]' : ''
+          }`}
+        >
           <div className="max-w-7xl mx-auto px-4 sm:px-6 py-6 flex flex-col gap-4 text-xs text-slate-400">
             <div className="flex flex-col sm:flex-row items-center justify-between gap-4">
               <div className="flex flex-col sm:flex-row items-center gap-2 sm:gap-4 text-center sm:text-left">
@@ -771,19 +795,22 @@ function MainWorkspace() {
 
             <button
               type="button"
-              disabled={loadingAction}
               onClick={() => {
-                hapticFeedback('light');
-                if (isSignedIn) {
-                  setShowSignOutModal(true);
-                } else {
-                  void signInWithTelegram();
-                }
+                hapticFeedback('selection');
+                setActiveTab('parrainage');
               }}
-              className="min-h-[44px] flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium text-slate-400 hover:text-slate-200 transition-colors cursor-pointer disabled:opacity-50"
+              className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors cursor-pointer ${
+                activeTab === 'parrainage'
+                  ? 'text-emerald-400'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
             >
-              {isSignedIn ? <UserCheck className="w-4 h-4 text-emerald-400" /> : <LogIn className="w-4 h-4" />}
-              <span>{isSignedIn ? 'Compte' : 'Connexion'}</span>
+              <Gift className="w-4 h-4" />
+              <span>
+                {(profile?.availableProRewards ?? 0) > 0
+                  ? `Parrainage (${profile?.availableProRewards})`
+                  : 'Parrainage'}
+              </span>
             </button>
           </div>
         </nav>

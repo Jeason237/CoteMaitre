@@ -276,6 +276,35 @@ export function openExternalSafeUrl(url: string): void {
   window.open(trimmed, '_blank', 'noopener,noreferrer');
 }
 
+export function getTelegramStartParam(): string | null {
+  const tg = getWebApp();
+  const fromSdk = tg?.initDataUnsafe?.start_param?.trim() || '';
+  if (/^ref_[1-9][0-9]{1,19}$/.test(fromSdk)) {
+    return fromSdk;
+  }
+  if (typeof window !== 'undefined') {
+    const params = new URLSearchParams(window.location.search);
+    const candidate = (
+      params.get('tgWebAppStartParam') ||
+      params.get('startapp') ||
+      params.get('ref') ||
+      ''
+    ).trim();
+    if (/^ref_[1-9][0-9]{1,19}$/.test(candidate)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+export function shareTelegramInvite(url: string, text: string): void {
+  const cleanUrl = url.trim();
+  const cleanText = text.trim();
+  if (!cleanUrl) return;
+  const shareEndpoint = `https://t.me/share/url?url=${encodeURIComponent(cleanUrl)}&text=${encodeURIComponent(cleanText)}`;
+  openExternalSafeUrl(shareEndpoint);
+}
+
 export function openCurrentAppInBrowser(): void {
   if (typeof window === 'undefined') return;
   const url = `${window.location.origin}${window.location.pathname}`;
