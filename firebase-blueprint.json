@@ -1,0 +1,553 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "User account profile, subscription tier, daily AI usage quota, and bankroll preferences.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "plan": {
+          "type": "string",
+          "enum": ["free", "pro", "elite"]
+        },
+        "dailyAiCount": {
+          "type": "number"
+        },
+        "lastAiResetDay": {
+          "type": "string",
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "bankroll": {
+          "type": "number"
+        },
+        "unitSize": {
+          "type": "number"
+        },
+        "planUpdatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "hasUsedIntroOffer": {
+          "type": "boolean",
+          "description": "True once the account has claimed the 500 FCFA first-month intro offer; cannot be reset to false by the user."
+        },
+        "subscriptionEndsAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp when the current Pro subscription period expires (null when free)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "email",
+        "plan",
+        "dailyAiCount",
+        "lastAiResetDay",
+        "bankroll",
+        "unitSize",
+        "planUpdatedAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PlatformPrediction": {
+      "title": "PlatformPrediction",
+      "description": "Automated AI-generated sports prediction published on the platform.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "sport": {
+          "type": "string",
+          "enum": ["football", "basketball", "tennis", "rugby"]
+        },
+        "league": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "homeTeam": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "awayTeam": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "kickoffLabel": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "market": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "pick": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "bookmakerOdds": {
+          "type": "number"
+        },
+        "fairOdds": {
+          "type": "number"
+        },
+        "winProbability": {
+          "type": "number"
+        },
+        "valueEdge": {
+          "type": "number"
+        },
+        "confidence": {
+          "type": "string",
+          "enum": ["standard", "elevee", "maximale"]
+        },
+        "tier": {
+          "type": "string",
+          "enum": ["free", "pro"]
+        },
+        "rationale": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "keyFactors": {
+          "type": "array"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["upcoming", "won", "lost", "void"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "sport",
+        "league",
+        "homeTeam",
+        "awayTeam",
+        "kickoffLabel",
+        "market",
+        "pick",
+        "bookmakerOdds",
+        "fairOdds",
+        "winProbability",
+        "valueEdge",
+        "confidence",
+        "tier",
+        "rationale",
+        "keyFactors",
+        "status",
+        "createdAt"
+      ]
+    },
+    "UserAnalysis": {
+      "title": "UserAnalysis",
+      "description": "Custom AI match analysis generated on demand for a user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "sport": {
+          "type": "string",
+          "enum": ["football", "basketball", "tennis", "rugby"]
+        },
+        "matchup": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "competition": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "recommendedPick": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "market": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "estimatedOdds": {
+          "type": "number"
+        },
+        "winProbability": {
+          "type": "number"
+        },
+        "valueEdge": {
+          "type": "number"
+        },
+        "kellyFraction": {
+          "type": "number"
+        },
+        "summary": {
+          "type": "string",
+          "maxLength": 900
+        },
+        "keyFactors": {
+          "type": "array"
+        },
+        "riskLevel": {
+          "type": "string",
+          "enum": ["faible", "modere", "eleve"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "sport",
+        "matchup",
+        "competition",
+        "recommendedPick",
+        "market",
+        "estimatedOdds",
+        "winProbability",
+        "valueEdge",
+        "kellyFraction",
+        "summary",
+        "keyFactors",
+        "riskLevel",
+        "createdAt"
+      ]
+    },
+    "TrackedTicket": {
+      "title": "TrackedTicket",
+      "description": "A prediction followed by a user in their personal bankroll tracker.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "predictionId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "sport": {
+          "type": "string",
+          "enum": ["football", "basketball", "tennis", "rugby"]
+        },
+        "matchup": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "pick": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "odds": {
+          "type": "number"
+        },
+        "stake": {
+          "type": "number"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "won", "lost", "void"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "predictionId",
+        "sport",
+        "matchup",
+        "pick",
+        "odds",
+        "stake",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "LockedPrediction": {
+      "title": "LockedPrediction",
+      "description": "Immutable pre-match prediction frozen until kickoff so wording, pick, and score never shift between daily refreshes.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "leagueKey": {
+          "type": "string",
+          "enum": ["ligue1", "premier_league", "ucl", "laliga", "serie_a", "bundesliga"]
+        },
+        "league": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "homeTeam": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "awayTeam": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "homeCode": {
+          "type": "string",
+          "maxLength": 10
+        },
+        "awayCode": {
+          "type": "string",
+          "maxLength": 10
+        },
+        "kickoffLabel": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "kickoffAt": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "kickoffAtMs": {
+          "type": "number"
+        },
+        "predictionType": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "pick": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "pickCategory": {
+          "type": "string",
+          "enum": [
+            "home_win",
+            "away_win",
+            "draw",
+            "home_or_draw",
+            "away_or_draw",
+            "btts",
+            "over_2_5",
+            "over_1_5",
+            "under_2_5",
+            "under_3_5",
+            "home_or_draw_over_1_5",
+            "away_or_draw_over_1_5",
+            "home_over_1_5",
+            "away_over_1_5"
+          ]
+        },
+        "winProbability": {
+          "type": "number"
+        },
+        "engineScore": {
+          "type": "number"
+        },
+        "geminiScore": {
+          "type": "number"
+        },
+        "aiModel": {
+          "type": "string",
+          "enum": ["gemini-helium", "gemini-4-hydrogen", "gemini-3.5-flash-lite"]
+        },
+        "confidence": {
+          "type": "string",
+          "enum": ["standard", "elevee", "maximale"]
+        },
+        "tier": {
+          "type": "string",
+          "enum": ["free", "pro"]
+        },
+        "rationale": {
+          "type": "string",
+          "maxLength": 800
+        },
+        "keyFactors": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "leagueKey",
+        "league",
+        "homeTeam",
+        "awayTeam",
+        "homeCode",
+        "awayCode",
+        "kickoffLabel",
+        "kickoffAt",
+        "kickoffAtMs",
+        "predictionType",
+        "pick",
+        "pickCategory",
+        "winProbability",
+        "confidence",
+        "tier",
+        "rationale",
+        "keyFactors",
+        "createdAt"
+      ]
+    },
+    "CalibrationHistoryEntry": {
+      "title": "CalibrationHistoryEntry",
+      "description": "Durable admin-only archive of upcoming and settled predictions for post-match calibration across server restarts.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 120 },
+        "match": { "type": "string", "maxLength": 160 },
+        "league": { "type": "string", "maxLength": 80 },
+        "kickoffAt": { "type": "string", "maxLength": 40 },
+        "pick": { "type": "string", "maxLength": 120 },
+        "pickCategory": {
+          "type": "string",
+          "enum": [
+            "home_win",
+            "away_win",
+            "draw",
+            "home_or_draw",
+            "away_or_draw",
+            "btts",
+            "over_2_5",
+            "over_1_5",
+            "under_2_5",
+            "under_3_5",
+            "home_or_draw_over_1_5",
+            "away_or_draw_over_1_5",
+            "home_over_1_5",
+            "away_over_1_5"
+          ]
+        },
+        "engineScore": { "type": "number" },
+        "geminiScore": { "type": "number" },
+        "winProbability": { "type": "number" },
+        "confidence": { "type": "string", "enum": ["standard", "elevee", "maximale"] },
+        "aiModel": {
+          "type": "string",
+          "enum": ["gemini-helium", "gemini-4-hydrogen", "gemini-3.5-flash-lite"]
+        },
+        "status": { "type": "string", "enum": ["upcoming", "won", "lost"] },
+        "homeScore": { "type": "number" },
+        "awayScore": { "type": "number" },
+        "recordedAtMs": { "type": "number" },
+        "settledAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "match",
+        "league",
+        "kickoffAt",
+        "pick",
+        "pickCategory",
+        "engineScore",
+        "geminiScore",
+        "winProbability",
+        "confidence",
+        "aiModel",
+        "status",
+        "homeScore",
+        "awayScore",
+        "recordedAtMs",
+        "settledAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SiteSettings": {
+      "title": "SiteSettings",
+      "description": "Publicly readable social links and contact email configured from the Admin Dashboard.",
+      "type": "object",
+      "properties": {
+        "facebookUrl": { "type": "string", "maxLength": 260 },
+        "instagramUrl": { "type": "string", "maxLength": 260 },
+        "xUrl": { "type": "string", "maxLength": 260 },
+        "youtubeUrl": { "type": "string", "maxLength": 260 },
+        "telegramUrl": { "type": "string", "maxLength": 260 },
+        "whatsappUrl": { "type": "string", "maxLength": 260 },
+        "contactEmail": { "type": "string", "maxLength": 160 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "facebookUrl",
+        "instagramUrl",
+        "xUrl",
+        "youtubeUrl",
+        "telegramUrl",
+        "whatsappUrl",
+        "contactEmail",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user account, subscription tier, daily AI quota, and bankroll settings."
+    },
+    "/predictions/{predictionId}": {
+      "schema": { "$ref": "#/entities/PlatformPrediction" },
+      "description": "Automated platform predictions filtered by tier (free vs pro)."
+    },
+    "/users/{userId}/analyses/{analysisId}": {
+      "schema": { "$ref": "#/entities/UserAnalysis" },
+      "description": "Custom AI match analyses generated for the user."
+    },
+    "/users/{userId}/tickets/{ticketId}": {
+      "schema": { "$ref": "#/entities/TrackedTicket" },
+      "description": "User bankroll tickets tracking followed predictions."
+    },
+    "/lockedPredictions/{predictionId}": {
+      "schema": { "$ref": "#/entities/LockedPrediction" },
+      "description": "Immutable upcoming predictions locked until kickoff (admin create/delete, tiered read)."
+    },
+    "/calibrationHistory/{predictionId}": {
+      "schema": { "$ref": "#/entities/CalibrationHistoryEntry" },
+      "description": "Durable admin-only archive of upcoming and settled predictions for post-match calibration."
+    },
+    "/siteSettings/{docId}": {
+      "schema": { "$ref": "#/entities/SiteSettings" },
+      "description": "Public social media URLs and support contact email editable only by admin."
+    }
+  }
+}

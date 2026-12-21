@@ -1,0 +1,455 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Global Helpers ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isVerified() && request.auth.token.email == 'oppeningblague@gmail.com';
+    }
+
+    function isPaidUser() {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.plan in ['pro', 'elite']
+        && (
+          !('subscriptionEndsAt' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data)
+          || get(/databases/$(database)/documents/users/$(request.auth.uid)).data.subscriptionEndsAt == null
+          || get(/databases/$(database)/documents/users/$(request.auth.uid)).data.subscriptionEndsAt > request.time
+        );
+    }
+
+    // --- Validation Blueprints ---
+    function isValidUserProfile(data) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'email', 'plan', 'dailyAiCount',
+          'lastAiResetDay', 'bankroll', 'unitSize', 'planUpdatedAt',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'email', 'plan', 'dailyAiCount',
+          'lastAiResetDay', 'bankroll', 'unitSize', 'planUpdatedAt',
+          'hasUsedIntroOffer', 'subscriptionEndsAt',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.plan in ['free', 'pro', 'elite']
+        && data.dailyAiCount is number && data.dailyAiCount >= 0 && data.dailyAiCount <= 1000
+        && data.lastAiResetDay is string && data.lastAiResetDay.size() == 10 && data.lastAiResetDay.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.bankroll is number && data.bankroll >= 0 && data.bankroll <= 10000000
+        && data.unitSize is number && data.unitSize >= 1 && data.unitSize <= 100000
+        && data.planUpdatedAt is timestamp
+        && (!('hasUsedIntroOffer' in data) || data.hasUsedIntroOffer is bool)
+        && (!('subscriptionEndsAt' in data) || data.subscriptionEndsAt == null || data.subscriptionEndsAt is timestamp)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPlatformPrediction(data) {
+      return data.keys().hasAll([
+          'id', 'sport', 'league', 'homeTeam', 'awayTeam', 'kickoffLabel',
+          'market', 'pick', 'bookmakerOdds', 'fairOdds', 'winProbability',
+          'valueEdge', 'confidence', 'tier', 'rationale', 'keyFactors',
+          'status', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'sport', 'league', 'homeTeam', 'awayTeam', 'kickoffLabel',
+          'market', 'pick', 'bookmakerOdds', 'fairOdds', 'winProbability',
+          'valueEdge', 'confidence', 'tier', 'rationale', 'keyFactors',
+          'status', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && data.sport in ['football', 'basketball', 'tennis', 'rugby']
+        && data.league is string && data.league.size() >= 1 && data.league.size() <= 80
+        && data.homeTeam is string && data.homeTeam.size() >= 1 && data.homeTeam.size() <= 80
+        && data.awayTeam is string && data.awayTeam.size() >= 1 && data.awayTeam.size() <= 80
+        && data.kickoffLabel is string && data.kickoffLabel.size() >= 1 && data.kickoffLabel.size() <= 60
+        && data.market is string && data.market.size() >= 1 && data.market.size() <= 80
+        && data.pick is string && data.pick.size() >= 1 && data.pick.size() <= 100
+        && data.bookmakerOdds is number && data.bookmakerOdds >= 1.01 && data.bookmakerOdds <= 100
+        && data.fairOdds is number && data.fairOdds >= 1.01 && data.fairOdds <= 100
+        && data.winProbability is number && data.winProbability >= 1 && data.winProbability <= 99
+        && data.valueEdge is number && data.valueEdge >= -50 && data.valueEdge <= 100
+        && data.confidence in ['standard', 'elevee', 'maximale']
+        && data.tier in ['free', 'pro']
+        && data.rationale is string && data.rationale.size() >= 1 && data.rationale.size() <= 600
+        && data.keyFactors is list && data.keyFactors.size() >= 1 && data.keyFactors.size() <= 5
+        && data.keyFactors[0] is string && data.keyFactors[0].size() <= 160
+        && data.status in ['upcoming', 'won', 'lost', 'void']
+        && data.createdAt is timestamp;
+    }
+
+    function isValidUserAnalysis(data) {
+      return data.keys().hasAll([
+          'ownerId', 'sport', 'matchup', 'competition', 'recommendedPick',
+          'market', 'estimatedOdds', 'winProbability', 'valueEdge',
+          'kellyFraction', 'summary', 'keyFactors', 'riskLevel', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'sport', 'matchup', 'competition', 'recommendedPick',
+          'market', 'estimatedOdds', 'winProbability', 'valueEdge',
+          'kellyFraction', 'summary', 'keyFactors', 'riskLevel', 'createdAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.sport in ['football', 'basketball', 'tennis', 'rugby']
+        && data.matchup is string && data.matchup.size() >= 3 && data.matchup.size() <= 140
+        && data.competition is string && data.competition.size() >= 2 && data.competition.size() <= 80
+        && data.recommendedPick is string && data.recommendedPick.size() >= 1 && data.recommendedPick.size() <= 120
+        && data.market is string && data.market.size() >= 1 && data.market.size() <= 80
+        && data.estimatedOdds is number && data.estimatedOdds >= 1.01 && data.estimatedOdds <= 100
+        && data.winProbability is number && data.winProbability >= 1 && data.winProbability <= 99
+        && data.valueEdge is number && data.valueEdge >= -50 && data.valueEdge <= 100
+        && data.kellyFraction is number && data.kellyFraction >= 0 && data.kellyFraction <= 25
+        && data.summary is string && data.summary.size() >= 10 && data.summary.size() <= 900
+        && data.keyFactors is list && data.keyFactors.size() >= 1 && data.keyFactors.size() <= 5
+        && data.keyFactors[0] is string && data.keyFactors[0].size() <= 180
+        && data.riskLevel in ['faible', 'modere', 'eleve']
+        && data.createdAt is timestamp;
+    }
+
+    function isValidTrackedTicket(data) {
+      return data.keys().hasAll([
+          'ownerId', 'predictionId', 'sport', 'matchup', 'pick',
+          'odds', 'stake', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'predictionId', 'sport', 'matchup', 'pick',
+          'odds', 'stake', 'status', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && isValidId(data.predictionId)
+        && data.sport in ['football', 'basketball', 'tennis', 'rugby']
+        && data.matchup is string && data.matchup.size() >= 3 && data.matchup.size() <= 140
+        && data.pick is string && data.pick.size() >= 1 && data.pick.size() <= 120
+        && data.odds is number && data.odds >= 1.01 && data.odds <= 100
+        && data.stake is number && data.stake >= 1 && data.stake <= 100000
+        && data.status in ['pending', 'won', 'lost', 'void']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLockedPrediction(data) {
+      return data.keys().hasAll([
+          'id', 'leagueKey', 'league', 'homeTeam', 'awayTeam', 'homeCode',
+          'awayCode', 'kickoffLabel', 'kickoffAt', 'kickoffAtMs',
+          'predictionType', 'pick', 'pickCategory', 'winProbability',
+          'confidence', 'tier', 'rationale', 'keyFactors', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'leagueKey', 'league', 'homeTeam', 'awayTeam', 'homeCode',
+          'awayCode', 'kickoffLabel', 'kickoffAt', 'kickoffAtMs',
+          'predictionType', 'pick', 'pickCategory', 'winProbability',
+          'engineScore', 'geminiScore', 'aiModel',
+          'confidence', 'tier', 'rationale', 'keyFactors', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && data.leagueKey in ['ligue1', 'premier_league', 'ucl', 'laliga', 'serie_a', 'bundesliga']
+        && data.league is string && data.league.size() >= 1 && data.league.size() <= 80
+        && data.homeTeam is string && data.homeTeam.size() >= 1 && data.homeTeam.size() <= 80
+        && data.awayTeam is string && data.awayTeam.size() >= 1 && data.awayTeam.size() <= 80
+        && data.homeCode is string && data.homeCode.size() >= 1 && data.homeCode.size() <= 10
+        && data.awayCode is string && data.awayCode.size() >= 1 && data.awayCode.size() <= 10
+        && data.kickoffLabel is string && data.kickoffLabel.size() >= 1 && data.kickoffLabel.size() <= 80
+        && data.kickoffAt is string && data.kickoffAt.size() >= 10 && data.kickoffAt.size() <= 40
+        && data.kickoffAtMs is number && data.kickoffAtMs > 0
+        && data.predictionType is string && data.predictionType.size() >= 1 && data.predictionType.size() <= 80
+        && data.pick is string && data.pick.size() >= 1 && data.pick.size() <= 120
+        && data.pickCategory in ['home_win', 'away_win', 'draw', 'home_or_draw', 'away_or_draw', 'btts', 'over_2_5', 'over_1_5', 'under_2_5', 'under_3_5', 'home_or_draw_over_1_5', 'away_or_draw_over_1_5', 'home_over_1_5', 'away_over_1_5']
+        && data.winProbability is number && data.winProbability >= 1 && data.winProbability <= 99
+        && (!('engineScore' in data) || (data.engineScore is number && data.engineScore >= 1 && data.engineScore <= 99))
+        && (!('geminiScore' in data) || data.geminiScore == null || (data.geminiScore is number && data.geminiScore >= 1 && data.geminiScore <= 99))
+        && (!('aiModel' in data) || data.aiModel == null || (data.aiModel is string && data.aiModel.size() <= 40 && data.aiModel in ['gemini-helium', 'gemini-4-hydrogen', 'gemini-3.5-flash-lite']))
+        && data.confidence in ['standard', 'elevee', 'maximale']
+        && data.tier in ['free', 'pro']
+        && data.rationale is string && data.rationale.size() >= 1 && data.rationale.size() <= 800
+        && data.keyFactors is list && data.keyFactors.size() >= 1 && data.keyFactors.size() <= 3
+        && data.keyFactors[0] is string && data.keyFactors[0].size() <= 420
+        && data.createdAt is timestamp;
+    }
+
+    function isValidCalibrationHistoryEntry(data) {
+      return data.keys().hasAll([
+          'id', 'match', 'league', 'kickoffAt', 'pick', 'pickCategory',
+          'engineScore', 'geminiScore', 'winProbability', 'confidence', 'aiModel',
+          'status', 'homeScore', 'awayScore', 'recordedAtMs', 'settledAtMs',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'match', 'league', 'kickoffAt', 'pick', 'pickCategory',
+          'engineScore', 'geminiScore', 'winProbability', 'confidence', 'aiModel',
+          'status', 'homeScore', 'awayScore', 'recordedAtMs', 'settledAtMs',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data['match'] is string && data['match'].size() >= 3 && data['match'].size() <= 160
+        && data.league is string && data.league.size() >= 1 && data.league.size() <= 80
+        && (data.kickoffAt == null || (data.kickoffAt is string && data.kickoffAt.size() >= 10 && data.kickoffAt.size() <= 40))
+        && data.pick is string && data.pick.size() >= 1 && data.pick.size() <= 120
+        && data.pickCategory in ['home_win', 'away_win', 'draw', 'home_or_draw', 'away_or_draw', 'btts', 'over_2_5', 'over_1_5', 'under_2_5', 'under_3_5', 'home_or_draw_over_1_5', 'away_or_draw_over_1_5', 'home_over_1_5', 'away_over_1_5']
+        && data.engineScore is number && data.engineScore >= 1 && data.engineScore <= 99
+        && (data.geminiScore == null || (data.geminiScore is number && data.geminiScore >= 1 && data.geminiScore <= 99))
+        && data.winProbability is number && data.winProbability >= 1 && data.winProbability <= 99
+        && data.confidence in ['standard', 'elevee', 'maximale']
+        && (data.aiModel == null || (data.aiModel is string && data.aiModel in ['gemini-helium', 'gemini-4-hydrogen', 'gemini-3.5-flash-lite']))
+        && data.status in ['upcoming', 'won', 'lost']
+        && (data.homeScore == null || (data.homeScore is number && data.homeScore >= 0 && data.homeScore <= 50))
+        && (data.awayScore == null || (data.awayScore is number && data.awayScore >= 0 && data.awayScore <= 50))
+        && data.recordedAtMs is number && data.recordedAtMs > 0
+        && (data.settledAtMs == null || (data.settledAtMs is number && data.settledAtMs > 0))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isOptionalHttpsUrl(val) {
+      return val is string
+        && val.size() <= 260
+        && (val == '' || val.matches('^https://[^\\s]+$'));
+    }
+
+    function isOptionalContactEmail(val) {
+      return val is string
+        && val.size() <= 160
+        && (val == '' || val.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$'));
+    }
+
+    function isValidSiteSettings(data) {
+      return data.keys().hasAll([
+          'facebookUrl', 'instagramUrl', 'xUrl', 'youtubeUrl',
+          'telegramUrl', 'whatsappUrl', 'contactEmail', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'facebookUrl', 'instagramUrl', 'xUrl', 'youtubeUrl',
+          'telegramUrl', 'whatsappUrl', 'contactEmail', 'updatedAt'
+        ])
+        && isOptionalHttpsUrl(data.facebookUrl)
+        && isOptionalHttpsUrl(data.instagramUrl)
+        && isOptionalHttpsUrl(data.xUrl)
+        && isOptionalHttpsUrl(data.youtubeUrl)
+        && isOptionalHttpsUrl(data.telegramUrl)
+        && isOptionalHttpsUrl(data.whatsappUrl)
+        && isOptionalContactEmail(data.contactEmail)
+        && data.updatedAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+
+    // 1. User Profiles (Strict PII Isolation, Admin-Only List for Dashboard KPIs)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isVerified()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming())
+        && incoming().plan == 'free'
+        && (!('hasUsedIntroOffer' in incoming()) || incoming().hasUsedIntroOffer == false)
+        && (!('subscriptionEndsAt' in incoming()) || incoming().subscriptionEndsAt == null)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && incoming().planUpdatedAt == request.time;
+
+      allow update: if isVerified()
+        && isValidId(userId)
+        && isValidUserProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (isOwner(userId) && (
+            // MODE DÉMO UNIQUEMENT : à remplacer par un webhook serveur lors de l'activation du paiement réel (Wave, Orange Money, Stripe, etc.)
+            (incoming().diff(existing()).affectedKeys().hasOnly(['plan', 'planUpdatedAt', 'hasUsedIntroOffer', 'subscriptionEndsAt', 'updatedAt'])
+              && incoming().planUpdatedAt == request.time
+              // Anti-abus : une fois utilisée, l'offre 500 FCFA du 1er mois ne peut jamais être remise à false
+              && (existing().get('hasUsedIntroOffer', false) == false || incoming().get('hasUsedIntroOffer', false) == true)
+              && (
+                (incoming().plan in ['pro', 'elite']
+                  && incoming().get('hasUsedIntroOffer', false) == true
+                  && incoming().get('subscriptionEndsAt', null) is timestamp
+                  && incoming().subscriptionEndsAt > request.time
+                  && incoming().subscriptionEndsAt <= request.time + duration.value(32, 'd'))
+                || (incoming().plan == 'free'
+                  && incoming().get('subscriptionEndsAt', null) == null)
+              )) ||
+            // Action: Increment AI quota counter
+            (incoming().diff(existing()).affectedKeys().hasOnly(['dailyAiCount', 'lastAiResetDay', 'updatedAt'])) ||
+            // Action: Update bankroll preferences
+            (incoming().diff(existing()).affectedKeys().hasOnly(['bankroll', 'unitSize', 'updatedAt']))
+          ))
+        );
+
+      allow delete: if false;
+
+      // 1a. Custom AI Analyses Subcollection (Master Gate)
+      match /analyses/{analysisId} {
+        allow get: if isValidId(userId) && isValidId(analysisId) && (isOwner(userId) || isAdmin());
+        allow list: if isValidId(userId) && (isOwner(userId) || isAdmin()) && resource.data.ownerId == userId;
+
+        allow create: if isVerified()
+          && isValidId(userId)
+          && isValidId(analysisId)
+          && isOwner(userId)
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && isValidUserAnalysis(incoming())
+          && incoming().createdAt == request.time;
+
+        allow update: if false;
+        allow delete: if isVerified() && isValidId(userId) && isValidId(analysisId) && (isOwner(userId) || isAdmin());
+      }
+
+      // 1b. Tracked Bankroll Tickets Subcollection (Master Gate + Terminal State Locking)
+      match /tickets/{ticketId} {
+        allow get: if isValidId(userId) && isValidId(ticketId) && (isOwner(userId) || isAdmin());
+        allow list: if isValidId(userId) && (isOwner(userId) || isAdmin()) && resource.data.ownerId == userId;
+
+        allow create: if isVerified()
+          && isValidId(userId)
+          && isValidId(ticketId)
+          && isOwner(userId)
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && isValidTrackedTicket(incoming())
+          && incoming().status == 'pending'
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+
+        allow update: if isVerified()
+          && isValidId(userId)
+          && isValidId(ticketId)
+          && isValidTrackedTicket(incoming())
+          && incoming().ownerId == existing().ownerId
+          && incoming().predictionId == existing().predictionId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            isAdmin() ||
+            (isOwner(userId)
+              && existing().status == 'pending'
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+              && incoming().status in ['won', 'lost', 'void'])
+          );
+
+        allow delete: if isVerified() && isValidId(userId) && isValidId(ticketId) && (isOwner(userId) || isAdmin());
+      }
+    }
+
+    // 2. Automated Platform Predictions (Tiered Read Access, Admin Write)
+    match /predictions/{predictionId} {
+      allow get: if isValidId(predictionId)
+        && (existing().tier == 'free' || isPaidUser() || isAdmin());
+
+      allow list: if resource.data.tier == 'free' || isPaidUser() || isAdmin();
+
+      allow create: if isAdmin()
+        && isValidId(predictionId)
+        && isValidPlatformPrediction(incoming())
+        && incoming().id == predictionId
+        && incoming().createdAt == request.time;
+
+      allow update: if isAdmin()
+        && isValidId(predictionId)
+        && isValidPlatformPrediction(incoming())
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'tier', 'bookmakerOdds', 'valueEdge']);
+
+      allow delete: if isAdmin() && isValidId(predictionId);
+    }
+
+    // 3. Saved Predictions (Tiered Read for Visitors, Flexible Validated Admin Write)
+    match /lockedPredictions/{predictionId} {
+      allow get: if isValidId(predictionId)
+        && (existing().tier == 'free' || isPaidUser() || isAdmin());
+
+      allow list: if resource.data.tier == 'free' || isPaidUser() || isAdmin();
+
+      allow create: if isAdmin()
+        && isValidId(predictionId)
+        && isValidLockedPrediction(incoming())
+        && incoming().id == predictionId
+        && incoming().createdAt == request.time;
+
+      allow update: if isAdmin()
+        && isValidId(predictionId)
+        && isValidLockedPrediction(incoming())
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt;
+
+      allow delete: if isAdmin() && isValidId(predictionId);
+    }
+
+    // 4. Durable Calibration History (Admin-Only Archive)
+    match /calibrationHistory/{predictionId} {
+      allow get, list: if isAdmin();
+
+      allow create: if isAdmin()
+        && isValidId(predictionId)
+        && isValidCalibrationHistoryEntry(incoming())
+        && incoming().id == predictionId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isAdmin()
+        && isValidId(predictionId)
+        && isValidCalibrationHistoryEntry(incoming())
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+
+      allow delete: if isAdmin() && isValidId(predictionId);
+    }
+
+    // 5. Public Site Settings (Public Get for Footer/Legal, Admin-Only Write)
+    match /siteSettings/{docId} {
+      allow get: if isValidId(docId) && docId == 'public';
+      allow list: if false;
+
+      allow create, update: if isAdmin()
+        && isValidId(docId)
+        && docId == 'public'
+        && isValidSiteSettings(incoming())
+        && incoming().updatedAt == request.time;
+
+      allow delete: if false;
+    }
+
+    // 6. Connection Test Doc
+    match /test/{docId} {
+      allow get: if isValidId(docId) && docId == 'connection';
+      allow list, write: if false;
+    }
+  }
+}

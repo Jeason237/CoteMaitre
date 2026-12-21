@@ -1,0 +1,6 @@
+{
+  "name": "CoteMaître",
+  "description": "Plateforme automatisée de pronostics sportifs par IA avec analyses probabilistes, détection de Value Bets et gestion de bankroll.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
