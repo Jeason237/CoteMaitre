@@ -1431,7 +1431,7 @@ export function AdminDashboard({
 
           <ol className="text-xs text-slate-300 space-y-1.5 list-decimal list-inside leading-relaxed">
             <li>Sur Telegram, ouvrez <strong>@BotFather</strong> et créez un bot avec <code className="font-mono text-slate-200">/newbot</code> (ou choisissez votre bot existant).</li>
-            <li>Envoyez <code className="font-mono text-slate-200">/newapp</code> (ou configurez <strong>Bot Settings → Menu Button</strong>) et collez l’URL Web App ci-dessus une fois le site en ligne sur Render.</li>
+            <li>Pour afficher le bouton <strong>Ouvrir</strong> sur le profil du bot et dans la liste de discussions : ouvrez <code className="font-mono text-slate-200">/mybots</code> → votre bot → <strong>Bot Settings</strong> → <strong>Configure Mini App</strong> → <strong>Enable Mini App</strong>, puis collez l’URL Web App ci-dessus (en plus de <strong>Menu Button</strong> pour le bouton dans le chat).</li>
             <li>Ajoutez aussi le domaine Render dans Firebase Console (Authentication → Domaines autorisés).</li>
           </ol>
         </div>

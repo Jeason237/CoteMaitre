@@ -604,6 +604,7 @@ function MainWorkspace() {
               }
             >
               <TelegramReferralView
+                telegramBotUrl={siteSettings.telegramUrl}
                 onBack={() => setActiveTab('pronostics')}
                 onNotice={showNotice}
               />

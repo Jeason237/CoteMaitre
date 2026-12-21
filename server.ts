@@ -3616,11 +3616,17 @@ app.get('/r/:code', async (req, res) => {
     ? `https://t.me/${botUsername}?startapp=${encodeURIComponent(code)}`
     : `${origin}/?startapp=${encodeURIComponent(code)}`;
 
+  const ua = req.get('user-agent') || '';
+  const isPreviewBot = /TelegramBot|Twitterbot|facebookexternalhit|WhatsApp/i.test(ua);
+  if (botUsername && !isPreviewBot) {
+    res.redirect(302, targetUrl);
+    return;
+  }
+
   const title = 'CoteMaître · Pronostics Football par IA sur Telegram';
   const description =
     'Rejoins CoteMaître sur Telegram : 1 pronostic IA gratuit chaque jour, probabilités calculées sur les grands championnats et accès Pass Pro.';
 
-  const safeOrigin = escapeHtmlAttr(origin);
   const safeImage = escapeHtmlAttr(ogImageUrl);
   const safeTarget = escapeHtmlAttr(targetUrl);
   const safeShareUrl = escapeHtmlAttr(`${origin}/r/${code}`);
@@ -3648,13 +3654,12 @@ app.get('/r/:code', async (req, res) => {
   <meta http-equiv="refresh" content="0;url=${safeTarget}" />
 </head>
 <body style="margin:0;background:#050810;color:#f1f5f9;font-family:system-ui,-apple-system,sans-serif;display:flex;min-height:100vh;align-items:center;justify-content:center;padding:24px;">
-  <div style="max-width:440px;width:100%;background:#0A101D;border:1px solid #1e293b;border-radius:16px;overflow:hidden;box-shadow:0 24px 60px rgba(0,0,0,0.6);">
+  <div style="max-width:420px;width:100%;background:#0A101D;border:1px solid #1e293b;border-radius:16px;overflow:hidden;box-shadow:0 24px 60px rgba(0,0,0,0.6);">
     <img src="${safeImage}" alt="CoteMaître" style="display:block;width:100%;height:auto;" />
     <div style="padding:20px;">
       <h1 style="margin:0 0 8px;font-size:20px;font-weight:700;color:#ffffff;">Cote<span style="color:#34d399;">Maître</span></h1>
       <p style="margin:0 0 18px;font-size:14px;line-height:1.5;color:#cbd5e1;">${escapeHtmlAttr(description)}</p>
       <a href="${safeTarget}" style="display:inline-block;padding:12px 18px;border-radius:10px;background:#34d399;color:#020617;font-size:14px;font-weight:700;text-decoration:none;">Ouvrir dans Telegram</a>
-      <a href="${safeOrigin}/" style="display:inline-block;margin-left:10px;padding:12px 14px;border-radius:10px;border:1px solid #334155;color:#cbd5e1;font-size:13px;text-decoration:none;">Voir le site</a>
     </div>
   </div>
 </body>
