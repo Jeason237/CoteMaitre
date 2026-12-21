@@ -847,7 +847,9 @@ const GEMINI_BATCH_SIZE = 3;
 const GEMINI_MAX_BATCHES_PER_RUN = 5;
 const GEMINI_TIMEOUT_MS = 55_000;
 const HISTORY_RETENTION_MS = 21 * 24 * 60 * 60 * 1000;
-const DATA_DIR = path.resolve(__dirname, '.data');
+const DATA_DIR = process.env.DATA_DIR?.trim()
+  ? path.resolve(process.env.DATA_DIR.trim())
+  : path.resolve(__dirname, '.data');
 const DISK_CACHE_PATH = path.join(DATA_DIR, 'slate-cache.json');
 const H2H_CACHE_PATH = path.join(DATA_DIR, 'h2h-cache.json');
 const GEMINI_CACHE_PATH = path.join(DATA_DIR, 'locked-gemini-cache.json');
@@ -2793,6 +2795,7 @@ async function fetchLiveFootballDataSlate(): Promise<{
 }
 
 const app = express();
+app.set('trust proxy', 1);
 app.use(express.json({ limit: '1mb' }));
 
 app.get('/api/health', (_req, res) => {
@@ -2956,8 +2959,12 @@ app.get('/api/predictions/slate', async (req, res) => {
 });
 
 async function startServer() {
-  if (process.env.NODE_ENV === 'production') {
-    const distPath = path.resolve(__dirname, 'dist');
+  const distPath = path.resolve(__dirname, 'dist');
+  const isProduction =
+    process.env.NODE_ENV === 'production' ||
+    (process.env.RENDER === 'true' && fs.existsSync(path.join(distPath, 'index.html')));
+
+  if (isProduction) {
     app.use(
       express.static(distPath, {
         maxAge: '7d',
