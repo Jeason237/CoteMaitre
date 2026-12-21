@@ -3,6 +3,7 @@ import { ArrowLeft, Check, ShieldCheck } from 'lucide-react';
 import { Timestamp } from 'firebase/firestore';
 import { useAuth } from '../context/AuthContext';
 import { ADMIN_EMAIL } from '../lib/lockedPredictions';
+import { isTelegramMiniApp } from '../lib/telegram';
 import type { PlanTier } from '../types/sports';
 
 interface PricingViewProps {
@@ -85,7 +86,15 @@ function formatSubscriptionEnd(value: unknown): string | null {
 }
 
 export function PricingView({ onPlanActivated, onBack }: PricingViewProps) {
-  const { user, profile, signInWithGoogle, updateUserPlan, loadingAction } = useAuth();
+  const {
+    isSignedIn,
+    user,
+    profile,
+    signInWithGoogle,
+    signInWithTelegram,
+    updateUserPlan,
+    loadingAction,
+  } = useAuth();
   const [heroImgFailed, setHeroImgFailed] = useState(false);
   const [proBannerFailed, setProBannerFailed] = useState(false);
   const isAdmin =
@@ -98,12 +107,16 @@ export function PricingView({ onPlanActivated, onBack }: PricingViewProps) {
     !isAdmin && currentTier === 'pro' ? formatSubscriptionEnd(profile?.subscriptionEndsAt) : null;
 
   const handleSelectPlan = async (planId: 'free' | 'pro') => {
-    if (!user) {
+    if (!isSignedIn) {
       if (planId === 'free') {
         onBack();
         return;
       }
-      await signInWithGoogle();
+      if (isTelegramMiniApp()) {
+        await signInWithTelegram();
+      } else {
+        await signInWithGoogle();
+      }
       return;
     }
     if (isAdmin || planId === currentTier) return;
@@ -173,7 +186,7 @@ export function PricingView({ onPlanActivated, onBack }: PricingViewProps) {
       {/* Subscription Cards */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-7 items-stretch max-w-5xl mx-auto">
         {TIERS.map((tier) => {
-          const isCurrent = Boolean(user && currentTier === tier.id);
+          const isCurrent = Boolean(isSignedIn && currentTier === tier.id);
           const isPro = Boolean(tier.featured);
 
           return (
@@ -323,7 +336,7 @@ export function PricingView({ onPlanActivated, onBack }: PricingViewProps) {
                       : isCurrent
                       ? 'Formule active sur votre compte'
                       : tier.id === 'free'
-                      ? user
+                      ? isSignedIn
                         ? 'Revenir à l’Accès Gratuit'
                         : 'Continuer gratuitement'
                       : 'S’abonner'}

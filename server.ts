@@ -856,9 +856,235 @@ const H2H_CACHE_PATH = path.join(DATA_DIR, 'h2h-cache.json');
 const GEMINI_CACHE_PATH = path.join(DATA_DIR, 'locked-gemini-cache.json');
 const HISTORY_CACHE_PATH = path.join(DATA_DIR, 'prediction-history.json');
 const DAILY_FREE_PATH = path.join(DATA_DIR, 'daily-free.json');
+const TELEGRAM_USERS_PATH = path.join(DATA_DIR, 'telegram-users.json');
 const CRESTS_DIR = path.join(DATA_DIR, 'crests');
 const LEGACY_TMP_H2H_PATH = '/tmp/cotemaitre-fd-h2h.json';
 const LEGACY_TMP_GEMINI_PATH = '/tmp/cotemaitre-gemini-cache.json';
+
+const TELEGRAM_SESSION_SECRET =
+  process.env.SESSION_SECRET?.trim() || crypto.randomBytes(32).toString('hex');
+const TELEGRAM_SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const TELEGRAM_SUBSCRIPTION_PERIOD_MS = 30 * 24 * 60 * 60 * 1000;
+
+interface TelegramUserRecord {
+  uid: string;
+  telegramId: number;
+  telegramUsername?: string;
+  displayName: string;
+  email: string;
+  plan: 'free' | 'pro';
+  dailyAiCount: number;
+  lastAiResetDay: string;
+  bankroll: number;
+  unitSize: number;
+  authProvider: 'telegram';
+  hasUsedIntroOffer: boolean;
+  subscriptionEndsAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+const telegramUsers = new Map<string, TelegramUserRecord>();
+
+function loadTelegramUsersFromDisk(): void {
+  try {
+    if (!fs.existsSync(TELEGRAM_USERS_PATH)) return;
+    const raw = JSON.parse(fs.readFileSync(TELEGRAM_USERS_PATH, 'utf8')) as {
+      users?: Record<string, TelegramUserRecord>;
+    };
+    if (raw?.users && typeof raw.users === 'object') {
+      for (const [uid, rec] of Object.entries(raw.users)) {
+        if (rec && typeof rec.uid === 'string' && typeof rec.telegramId === 'number') {
+          telegramUsers.set(uid, rec);
+        }
+      }
+    }
+  } catch {
+    // ignore corrupt telegram users cache
+  }
+}
+
+function saveTelegramUsersToDisk(): void {
+  try {
+    ensureDataDir();
+    const obj: Record<string, TelegramUserRecord> = {};
+    for (const [uid, rec] of telegramUsers.entries()) {
+      obj[uid] = rec;
+    }
+    fs.writeFileSync(TELEGRAM_USERS_PATH, JSON.stringify({ users: obj }, null, 2), 'utf8');
+  } catch {
+    // ignore write error
+  }
+}
+
+loadTelegramUsersFromDisk();
+
+function normalizeTelegramUserRecord(rec: TelegramUserRecord): {
+  record: TelegramUserRecord;
+  changed: boolean;
+} {
+  let changed = false;
+  const next = { ...rec };
+  const today = new Date().toISOString().slice(0, 10);
+
+  if (next.lastAiResetDay !== today) {
+    next.dailyAiCount = 0;
+    next.lastAiResetDay = today;
+    next.updatedAt = new Date().toISOString();
+    changed = true;
+  }
+
+  if (next.plan === 'pro' && next.subscriptionEndsAt) {
+    const endsMs = new Date(next.subscriptionEndsAt).getTime();
+    if (!Number.isNaN(endsMs) && endsMs <= Date.now()) {
+      next.plan = 'free';
+      next.hasUsedIntroOffer = true;
+      next.subscriptionEndsAt = null;
+      next.updatedAt = new Date().toISOString();
+      changed = true;
+    }
+  }
+
+  return { record: next, changed };
+}
+
+interface VerifiedTelegramIdentity {
+  id: number;
+  firstName: string;
+  lastName?: string;
+  username?: string;
+  displayName: string;
+}
+
+function verifyTelegramInitData(initData: string):
+  | { status: 'ok'; user: VerifiedTelegramIdentity }
+  | { status: 'unconfigured'; parsedUser: Record<string, unknown> | null }
+  | { status: 'invalid' } {
+  const params = new URLSearchParams(initData);
+  let parsedUser: Record<string, unknown> | null = null;
+  const userJson = params.get('user');
+  if (userJson) {
+    try {
+      parsedUser = JSON.parse(userJson) as Record<string, unknown>;
+    } catch {
+      parsedUser = null;
+    }
+  }
+
+  const botToken = process.env.TELEGRAM_BOT_TOKEN?.trim();
+  if (!botToken) {
+    return { status: 'unconfigured', parsedUser };
+  }
+
+  const hash = params.get('hash') || '';
+  if (!hash || !/^[0-9a-f]{64}$/i.test(hash)) {
+    return { status: 'invalid' };
+  }
+
+  params.delete('hash');
+  const dataCheckString = Array.from(params.entries())
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([k, v]) => `${k}=${v}`)
+    .join('\n');
+
+  const secretKey = crypto.createHmac('sha256', 'WebAppData').update(botToken).digest();
+  const computedHash = crypto
+    .createHmac('sha256', secretKey)
+    .update(dataCheckString)
+    .digest('hex');
+
+  const a = Buffer.from(computedHash, 'hex');
+  const b = Buffer.from(hash.toLowerCase(), 'hex');
+  const signatureOk = a.length === b.length && crypto.timingSafeEqual(a, b);
+  if (!signatureOk) {
+    return { status: 'invalid' };
+  }
+
+  const authDate = Number(params.get('auth_date') || 0);
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (!Number.isFinite(authDate) || authDate <= 0 || authDate > nowSec + 300 || nowSec - authDate > 86400) {
+    return { status: 'invalid' };
+  }
+
+  if (!parsedUser || typeof parsedUser.id !== 'number' || !Number.isSafeInteger(parsedUser.id) || parsedUser.id <= 0) {
+    return { status: 'invalid' };
+  }
+
+  const firstName =
+    typeof parsedUser.first_name === 'string' ? parsedUser.first_name.trim().slice(0, 60) : '';
+  const lastName =
+    typeof parsedUser.last_name === 'string' ? parsedUser.last_name.trim().slice(0, 60) : '';
+  const username =
+    typeof parsedUser.username === 'string'
+      ? parsedUser.username.replace(/^@/, '').trim().slice(0, 60)
+      : '';
+  const fullName = [firstName, lastName].filter(Boolean).join(' ').trim();
+  const displayName = (fullName || (username ? `@${username}` : `Telegram ${parsedUser.id}`)).slice(0, 80);
+
+  return {
+    status: 'ok',
+    user: {
+      id: parsedUser.id,
+      firstName: firstName || username || 'Membre',
+      lastName: lastName || undefined,
+      username: username || undefined,
+      displayName,
+    },
+  };
+}
+
+function issueTelegramSessionToken(uid: string, tgId: number): string {
+  const payload = Buffer.from(
+    JSON.stringify({ uid, tgId, exp: Date.now() + TELEGRAM_SESSION_TTL_MS }),
+    'utf8',
+  ).toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', TELEGRAM_SESSION_SECRET)
+    .update(payload)
+    .digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+function verifyTelegramBearerToken(authHeader: string | undefined): TelegramUserRecord | null {
+  if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
+  const token = authHeader.slice(7).trim();
+  const dotIdx = token.indexOf('.');
+  if (dotIdx <= 0) return null;
+  const payloadB64 = token.slice(0, dotIdx);
+  const sigB64 = token.slice(dotIdx + 1);
+  if (!payloadB64 || !sigB64) return null;
+
+  const expectedSig = crypto
+    .createHmac('sha256', TELEGRAM_SESSION_SECRET)
+    .update(payloadB64)
+    .digest('base64url');
+  const sigBuf = Buffer.from(sigB64, 'utf8');
+  const expBuf = Buffer.from(expectedSig, 'utf8');
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    return null;
+  }
+
+  try {
+    const parsed = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8')) as {
+      uid?: string;
+      tgId?: number;
+      exp?: number;
+    };
+    if (!parsed.uid || typeof parsed.exp !== 'number' || parsed.exp <= Date.now()) {
+      return null;
+    }
+    const existing = telegramUsers.get(parsed.uid);
+    if (!existing) return null;
+    const { record, changed } = normalizeTelegramUserRecord(existing);
+    if (changed) {
+      telegramUsers.set(record.uid, record);
+      saveTelegramUsersToDisk();
+    }
+    return record;
+  } catch {
+    return null;
+  }
+}
 
 interface HistoryPredictionRecord {
   id: string;
@@ -2814,58 +3040,177 @@ app.post('/api/telegram/verify', (req, res) => {
     return;
   }
 
-  const params = new URLSearchParams(initData);
-  let parsedUser: Record<string, unknown> | null = null;
-  const userJson = params.get('user');
-  if (userJson) {
-    try {
-      parsedUser = JSON.parse(userJson) as Record<string, unknown>;
-    } catch {
-      parsedUser = null;
-    }
-  }
-
-  const botToken = process.env.TELEGRAM_BOT_TOKEN?.trim();
-  if (!botToken) {
-    res.json({ ok: true, verified: false, configured: false, user: parsedUser });
+  const check = verifyTelegramInitData(initData);
+  if (check.status === 'unconfigured') {
+    res.json({ ok: true, verified: false, configured: false, user: check.parsedUser });
     return;
   }
-
-  const hash = params.get('hash') || '';
-  if (!hash || !/^[0-9a-f]{64}$/i.test(hash)) {
+  if (check.status === 'invalid') {
     res.status(401).json({ ok: false, verified: false, configured: true });
     return;
   }
-
-  params.delete('hash');
-  const dataCheckString = Array.from(params.entries())
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([k, v]) => `${k}=${v}`)
-    .join('\n');
-
-  const secretKey = crypto.createHmac('sha256', 'WebAppData').update(botToken).digest();
-  const computedHash = crypto
-    .createHmac('sha256', secretKey)
-    .update(dataCheckString)
-    .digest('hex');
-
-  const a = Buffer.from(computedHash, 'hex');
-  const b = Buffer.from(hash.toLowerCase(), 'hex');
-  const signatureOk = a.length === b.length && crypto.timingSafeEqual(a, b);
-
-  if (!signatureOk) {
-    res.status(401).json({ ok: false, verified: false, configured: true });
-    return;
-  }
-
-  const authDate = Number(params.get('auth_date') || 0);
-  const notExpired = authDate > 0 && Date.now() / 1000 - authDate <= 86400;
   res.json({
     ok: true,
-    verified: notExpired,
+    verified: true,
     configured: true,
-    user: notExpired ? parsedUser : null,
+    user: {
+      id: check.user.id,
+      first_name: check.user.firstName,
+      last_name: check.user.lastName,
+      username: check.user.username,
+    },
   });
+});
+
+app.post('/api/telegram/auth', (req, res) => {
+  const initData = typeof req.body?.initData === 'string' ? req.body.initData.trim() : '';
+  if (!initData) {
+    res.status(400).json({ error: 'Données Telegram manquantes.' });
+    return;
+  }
+
+  const check = verifyTelegramInitData(initData);
+  if (check.status === 'unconfigured') {
+    res.status(503).json({
+      code: 'telegram_bot_unconfigured',
+      error: 'Le jeton du bot Telegram (TELEGRAM_BOT_TOKEN) n’est pas encore configuré sur le serveur.',
+    });
+    return;
+  }
+  if (check.status === 'invalid') {
+    res.status(401).json({
+      code: 'telegram_invalid_init_data',
+      error: 'Session Telegram invalide ou expirée. Fermez puis rouvrez la Mini App.',
+    });
+    return;
+  }
+
+  const uid = `tg_${check.user.id}`;
+  const nowIso = new Date().toISOString();
+  const today = nowIso.slice(0, 10);
+  const existing = telegramUsers.get(uid);
+
+  let record: TelegramUserRecord;
+  if (existing) {
+    const normalized = normalizeTelegramUserRecord({
+      ...existing,
+      displayName: check.user.displayName,
+      telegramUsername: check.user.username,
+      updatedAt: nowIso,
+    });
+    record = normalized.record;
+  } else {
+    record = {
+      uid,
+      telegramId: check.user.id,
+      telegramUsername: check.user.username,
+      displayName: check.user.displayName,
+      email: '',
+      plan: 'free',
+      dailyAiCount: 0,
+      lastAiResetDay: today,
+      bankroll: 500,
+      unitSize: 10,
+      authProvider: 'telegram',
+      hasUsedIntroOffer: false,
+      subscriptionEndsAt: null,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+  }
+
+  telegramUsers.set(uid, record);
+  saveTelegramUsersToDisk();
+
+  const token = issueTelegramSessionToken(uid, check.user.id);
+  res.json({ token, profile: record });
+});
+
+app.get('/api/telegram/me', (req, res) => {
+  const record = verifyTelegramBearerToken(req.headers.authorization);
+  if (!record) {
+    res.status(401).json({ error: 'Session Telegram expirée.' });
+    return;
+  }
+  res.json({ profile: record });
+});
+
+app.post('/api/telegram/plan', (req, res) => {
+  const record = verifyTelegramBearerToken(req.headers.authorization);
+  if (!record) {
+    res.status(401).json({ error: 'Session Telegram expirée.' });
+    return;
+  }
+  const requestedPlan = req.body?.plan;
+  if (requestedPlan !== 'free' && requestedPlan !== 'pro' && requestedPlan !== 'elite') {
+    res.status(400).json({ error: 'Offre invalide.' });
+    return;
+  }
+
+  const nextPlan: 'free' | 'pro' = requestedPlan === 'free' ? 'free' : 'pro';
+  const nowIso = new Date().toISOString();
+  const nextEndsAt =
+    nextPlan === 'pro'
+      ? new Date(Date.now() + TELEGRAM_SUBSCRIPTION_PERIOD_MS).toISOString()
+      : null;
+
+  const updated: TelegramUserRecord = {
+    ...record,
+    plan: nextPlan,
+    hasUsedIntroOffer: record.hasUsedIntroOffer || nextPlan === 'pro',
+    subscriptionEndsAt: nextEndsAt,
+    updatedAt: nowIso,
+  };
+  telegramUsers.set(updated.uid, updated);
+  saveTelegramUsersToDisk();
+  res.json({ profile: updated });
+});
+
+app.post('/api/telegram/bankroll', (req, res) => {
+  const record = verifyTelegramBearerToken(req.headers.authorization);
+  if (!record) {
+    res.status(401).json({ error: 'Session Telegram expirée.' });
+    return;
+  }
+  const rawBankroll = Number(req.body?.bankroll);
+  const rawUnit = Number(req.body?.unitSize);
+  if (!Number.isFinite(rawBankroll) || !Number.isFinite(rawUnit)) {
+    res.status(400).json({ error: 'Paramètres invalides.' });
+    return;
+  }
+
+  const updated: TelegramUserRecord = {
+    ...record,
+    bankroll: Math.min(10_000_000, Math.max(0, Math.round(rawBankroll * 100) / 100)),
+    unitSize: Math.min(100_000, Math.max(1, Math.round(rawUnit * 100) / 100)),
+    updatedAt: new Date().toISOString(),
+  };
+  telegramUsers.set(updated.uid, updated);
+  saveTelegramUsersToDisk();
+  res.json({ profile: updated });
+});
+
+app.post('/api/telegram/quota', (req, res) => {
+  const record = verifyTelegramBearerToken(req.headers.authorization);
+  if (!record) {
+    res.status(401).json({ error: 'Session Telegram expirée.' });
+    return;
+  }
+  const today = new Date().toISOString().slice(0, 10);
+  const currentCount = record.lastAiResetDay === today ? record.dailyAiCount : 0;
+  if (record.plan === 'free' && currentCount >= 3) {
+    res.json({ allowed: false, profile: record });
+    return;
+  }
+  const updated: TelegramUserRecord = {
+    ...record,
+    dailyAiCount: currentCount + 1,
+    lastAiResetDay: today,
+    updatedAt: new Date().toISOString(),
+  };
+  telegramUsers.set(updated.uid, updated);
+  saveTelegramUsersToDisk();
+  res.json({ allowed: true, profile: updated });
 });
 
 app.get('/api/crest', async (req, res) => {

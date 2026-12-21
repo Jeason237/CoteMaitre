@@ -19,7 +19,8 @@ export function Header({
   isAdmin = false,
   inTelegramApp = false,
 }: HeaderProps) {
-  const { authReady, user, profile, signInWithGoogle, loadingAction } = useAuth();
+  const { authReady, isSignedIn, user, profile, signInWithGoogle, signInWithTelegram, loadingAction } =
+    useAuth();
   const isPaid = isAdmin || profile?.plan === 'pro' || profile?.plan === 'elite';
 
   return (
@@ -43,7 +44,7 @@ export function Header({
               aria-hidden="true"
               className="h-9 w-36 sm:w-44 rounded-lg bg-slate-800/60 border border-slate-800 animate-pulse"
             />
-          ) : user ? (
+          ) : isSignedIn ? (
             <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
               {isAdmin && (
                 <button
@@ -60,7 +61,11 @@ export function Header({
                 </button>
               )}
               <span className="hidden md:inline-flex items-center gap-1 h-9 px-2 text-xs text-slate-400 max-w-[180px] truncate shrink">
-                <span className="truncate">{profile?.displayName || user.displayName || 'Membre'}</span>
+                <span className="truncate">
+                  {profile?.telegramUsername
+                    ? `@${profile.telegramUsername}`
+                    : profile?.displayName || user?.displayName || 'Membre'}
+                </span>
                 <span aria-hidden="true">·</span>
                 <strong
                   className={`shrink-0 ${
@@ -100,7 +105,13 @@ export function Header({
             <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
               <button
                 type="button"
-                onClick={signInWithGoogle}
+                onClick={() => {
+                  if (inTelegramApp) {
+                    void signInWithTelegram();
+                  } else {
+                    void signInWithGoogle();
+                  }
+                }}
                 disabled={loadingAction}
                 className="h-9 min-w-[100px] px-3.5 text-xs font-semibold text-slate-950 bg-emerald-400 hover:bg-emerald-300 border border-emerald-400 rounded-lg transition-colors whitespace-nowrap shrink-0 inline-flex items-center justify-center cursor-pointer disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-emerald-400"
               >

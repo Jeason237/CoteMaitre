@@ -9,7 +9,7 @@ let firestoreInstance: Firestore;
 try {
   firestoreInstance = initializeFirestore(
     app,
-    { experimentalAutoDetectLongPolling: true },
+    { experimentalForceLongPolling: true },
     firebaseConfig.firestoreDatabaseId,
   );
 } catch {

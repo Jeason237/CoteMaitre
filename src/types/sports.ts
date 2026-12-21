@@ -187,6 +187,9 @@ export interface UserProfile {
   lastAiResetDay: string;
   bankroll: number;
   unitSize: number;
+  authProvider?: 'google' | 'telegram';
+  telegramId?: number;
+  telegramUsername?: string;
   planUpdatedAt?: unknown;
   hasUsedIntroOffer?: boolean;
   subscriptionEndsAt?: unknown;

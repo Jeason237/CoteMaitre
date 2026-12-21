@@ -19,16 +19,23 @@ import {
 import { doc, getDoc, serverTimestamp, setDoc, Timestamp, updateDoc } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { ADMIN_EMAIL } from '../lib/lockedPredictions';
-import { isTelegramMiniApp, isTelegramMobileWebView } from '../lib/telegram';
+import {
+  getTelegramInitData,
+  isTelegramMiniApp,
+  isTelegramMobileWebView,
+} from '../lib/telegram';
 import type { PlanTier, UserProfile } from '../types/sports';
 
 interface AuthContextValue {
   authReady: boolean;
+  isSignedIn: boolean;
+  authMethod: 'google' | 'telegram' | null;
   user: User | null;
   profile: UserProfile | null;
   authError: string | null;
   loadingAction: boolean;
   signInWithGoogle: () => Promise<User | null>;
+  signInWithTelegram: () => Promise<UserProfile | null>;
   signOutUser: () => Promise<void>;
   updateUserPlan: (plan: PlanTier) => Promise<void>;
   updateBankrollSettings: (bankroll: number, unitSize: number) => Promise<void>;
@@ -119,6 +126,7 @@ function buildFallbackProfile(firebaseUser: User): UserProfile {
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [authReady, setAuthReady] = useState(false);
   const [authSyncing, setAuthSyncing] = useState(false);
+  const [authMethod, setAuthMethod] = useState<'google' | 'telegram' | null>(null);
   const [user, setUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
@@ -126,6 +134,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const authSeqRef = useRef(0);
   const popupInFlightRef = useRef(false);
+  const telegramTokenRef = useRef<string | null>(null);
+  const telegramSignedOutRef = useRef(false);
 
   const loadOrCreateProfile = useCallback(
     async (firebaseUser: User, seq: number): Promise<UserProfile | null> => {
@@ -241,18 +251,66 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [],
   );
 
+  const authenticateWithTelegram = useCallback(async (silentOnUnconfigured: boolean): Promise<UserProfile | null> => {
+    const initData = getTelegramInitData();
+    if (!initData) {
+      if (!silentOnUnconfigured) {
+        setAuthError(
+          'Ouvrez CoteMaître directement depuis votre bot Telegram pour vous connecter avec votre compte Telegram.',
+        );
+      }
+      return null;
+    }
+
+    const res = await fetch('/api/telegram/auth', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ initData }),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      token?: string;
+      profile?: UserProfile;
+      code?: string;
+      error?: string;
+    };
+
+    if (!res.ok || !data.token || !data.profile) {
+      if (silentOnUnconfigured && data.code === 'telegram_bot_unconfigured') {
+        return null;
+      }
+      setAuthError(data.error || 'Connexion Telegram impossible pour le moment.');
+      return null;
+    }
+
+    telegramTokenRef.current = data.token;
+    setAuthMethod('telegram');
+    setProfile(data.profile);
+    setAuthError(null);
+    return data.profile;
+  }, []);
+
   useEffect(() => {
     void getRedirectResult(auth).catch((err) => {
       const friendly = translateAuthError(err);
       if (friendly) setAuthError(friendly);
     });
 
+    let cancelled = false;
+    if (isTelegramMiniApp() && !telegramSignedOutRef.current) {
+      void authenticateWithTelegram(true).then(() => {
+        if (!cancelled) setAuthReady(true);
+      });
+    }
+
     const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
       const seq = ++authSeqRef.current;
 
       if (!firebaseUser) {
         setUser(null);
-        setProfile(null);
+        if (!telegramTokenRef.current) {
+          setProfile(null);
+          setAuthMethod(null);
+        }
         setAuthSyncing(false);
         setAuthReady(true);
         return;
@@ -276,6 +334,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return;
       }
 
+      telegramTokenRef.current = null;
+      setAuthMethod('google');
       setUser(firebaseUser);
       setProfile((prev) =>
         resolvedProfile ??
@@ -285,10 +345,26 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setAuthReady(true);
     });
     return () => {
+      cancelled = true;
       authSeqRef.current += 1;
       unsubscribe();
     };
-  }, [loadOrCreateProfile]);
+  }, [loadOrCreateProfile, authenticateWithTelegram]);
+
+  const signInWithTelegram = useCallback(async (): Promise<UserProfile | null> => {
+    if (loadingAction) return null;
+    telegramSignedOutRef.current = false;
+    setAuthError(null);
+    setLoadingAction(true);
+    try {
+      return await authenticateWithTelegram(false);
+    } catch {
+      setAuthError('Connexion Telegram impossible pour le moment. Réessayez dans un instant.');
+      return null;
+    } finally {
+      setLoadingAction(false);
+    }
+  }, [authenticateWithTelegram, loadingAction]);
 
   const signInWithGoogle = useCallback(async (): Promise<User | null> => {
     if (popupInFlightRef.current) return null;
@@ -335,7 +411,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setAuthSyncing(false);
     authSeqRef.current += 1;
     try {
-      await signOut(auth);
+      if (telegramTokenRef.current) {
+        telegramSignedOutRef.current = true;
+        telegramTokenRef.current = null;
+      }
+      if (auth.currentUser) {
+        await signOut(auth);
+      }
+      setAuthMethod(null);
       setProfile(null);
       setUser(null);
     } catch (err) {
@@ -349,6 +432,39 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const updateUserPlan = useCallback(
     async (plan: PlanTier) => {
+      if (authMethod === 'telegram' && telegramTokenRef.current) {
+        setLoadingAction(true);
+        setAuthError(null);
+        try {
+          const res = await fetch('/api/telegram/plan', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${telegramTokenRef.current}`,
+            },
+            body: JSON.stringify({ plan }),
+          });
+          const data = (await res.json().catch(() => ({}))) as {
+            profile?: UserProfile;
+            error?: string;
+          };
+          if (!res.ok || !data.profile) {
+            throw new Error(data.error || 'Mise à jour impossible.');
+          }
+          setProfile(data.profile);
+          return;
+        } catch (err) {
+          setAuthError(
+            err instanceof Error
+              ? err.message
+              : 'Impossible de mettre à jour votre abonnement pour le moment.',
+          );
+          throw err;
+        } finally {
+          setLoadingAction(false);
+        }
+      }
+
       const currentUser = auth.currentUser;
       if (!currentUser) return;
       if (
@@ -427,11 +543,26 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setLoadingAction(false);
       }
     },
-    [],
+    [authMethod],
   );
 
   const updateBankrollSettings = useCallback(
     async (bankroll: number, unitSize: number) => {
+      if (authMethod === 'telegram' && telegramTokenRef.current) {
+        const res = await fetch('/api/telegram/bankroll', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${telegramTokenRef.current}`,
+          },
+          body: JSON.stringify({ bankroll, unitSize }),
+        });
+        const data = (await res.json().catch(() => ({}))) as { profile?: UserProfile };
+        if (res.ok && data.profile) {
+          setProfile(data.profile);
+        }
+        return;
+      }
       if (!user || !profile) return;
       const safeBankroll = Math.min(10000000, Math.max(0, Math.round(bankroll * 100) / 100));
       const safeUnit = Math.min(100000, Math.max(1, Math.round(unitSize * 100) / 100));
@@ -449,10 +580,25 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         handleFirestoreError(err, OperationType.UPDATE, userPath);
       }
     },
-    [user, profile],
+    [authMethod, user, profile],
   );
 
   const consumeAiQuota = useCallback(async (): Promise<boolean> => {
+    if (authMethod === 'telegram' && telegramTokenRef.current) {
+      const res = await fetch('/api/telegram/quota', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${telegramTokenRef.current}`,
+        },
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        allowed?: boolean;
+        profile?: UserProfile;
+      };
+      if (data.profile) setProfile(data.profile);
+      return Boolean(res.ok && data.allowed);
+    }
     if (!user || !profile) return false;
     const today = getTodayIsoDate();
     const currentCount = profile.lastAiResetDay === today ? profile.dailyAiCount : 0;
@@ -474,11 +620,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, userPath);
     }
-  }, [user, profile]);
+  }, [authMethod, user, profile]);
 
   const today = getTodayIsoDate();
   const isAdminAccount =
     Boolean(user?.emailVerified) && user?.email?.toLowerCase() === ADMIN_EMAIL.toLowerCase();
+  const isSignedIn = Boolean(user || (authMethod === 'telegram' && profile));
   const usedToday = profile && profile.lastAiResetDay === today ? profile.dailyAiCount : 0;
   const remainingFreeAnalyses =
     isAdminAccount || profile?.plan === 'pro' || profile?.plan === 'elite'
@@ -489,11 +636,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     <AuthContext.Provider
       value={{
         authReady,
+        isSignedIn,
+        authMethod,
         user,
         profile,
         authError,
         loadingAction: loadingAction || authSyncing,
         signInWithGoogle,
+        signInWithTelegram,
         signOutUser,
         updateUserPlan,
         updateBankrollSettings,

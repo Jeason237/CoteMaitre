@@ -7,7 +7,6 @@ import { Header, type NavTab } from './components/Header';
 import type { LegalTab } from './components/LegalModal';
 import { PredictionsFeed } from './components/PredictionsFeed';
 import {
-  getTelegramInitData,
   getTelegramUser,
   hapticFeedback,
   initTelegramMiniApp,
@@ -75,12 +74,14 @@ function normalizeVisiblePredictions(
 
 function MainWorkspace() {
   const {
+    isSignedIn,
     user,
     profile,
     authReady,
     authError,
     clearAuthError,
     signInWithGoogle,
+    signInWithTelegram,
     signOutUser,
     loadingAction,
   } = useAuth();
@@ -128,10 +129,10 @@ function MainWorkspace() {
   // Keep tab access aligned with auth and admin state
   useEffect(() => {
     if (!authReady) return;
-    if (user && showSignInPromptModal) {
+    if (isSignedIn && showSignInPromptModal) {
       setShowSignInPromptModal(false);
     }
-    if (!user && activeTab === 'abonnement') {
+    if (!isSignedIn && activeTab === 'abonnement') {
       setActiveTab('pronostics');
     }
     if (!isAdmin) {
@@ -140,7 +141,7 @@ function MainWorkspace() {
         setActiveTab('pronostics');
       }
     }
-  }, [authReady, user, activeTab, isAdmin, showSignInPromptModal]);
+  }, [authReady, isSignedIn, activeTab, isAdmin, showSignInPromptModal]);
 
   const loadAdminUsers = useCallback(async () => {
     if (!isAdmin) return;
@@ -220,19 +221,6 @@ function MainWorkspace() {
     const detected = isTelegramMiniApp();
     setInTelegramApp(detected);
     setTgUser(getTelegramUser());
-
-    if (detected) {
-      const initData = getTelegramInitData();
-      if (initData) {
-        void fetch('/api/telegram/verify', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ initData }),
-        }).catch(() => {
-          // Optional verification; UI works seamlessly even if TELEGRAM_BOT_TOKEN is unset
-        });
-      }
-    }
 
     void fetchSlate(true);
     void fetchPublicSiteSettings().then((loaded) => {
@@ -449,14 +437,22 @@ function MainWorkspace() {
 
   const handleRequestUpgrade = useCallback(() => {
     if (!authReady) return;
-    if (!user) {
+    if (!isSignedIn) {
       setShowSignInPromptModal(true);
       return;
     }
     setActiveTab('abonnement');
-  }, [authReady, user]);
+  }, [authReady, isSignedIn]);
 
   const handlePromptSignIn = async () => {
+    if (inTelegramApp) {
+      const tgProfile = await signInWithTelegram();
+      if (tgProfile) {
+        setShowSignInPromptModal(false);
+        setActiveTab('abonnement');
+      }
+      return;
+    }
     const signedInUser = await signInWithGoogle();
     if (signedInUser) {
       setShowSignInPromptModal(false);
@@ -778,16 +774,16 @@ function MainWorkspace() {
               disabled={loadingAction}
               onClick={() => {
                 hapticFeedback('light');
-                if (user) {
+                if (isSignedIn) {
                   setShowSignOutModal(true);
                 } else {
-                  void signInWithGoogle();
+                  void signInWithTelegram();
                 }
               }}
               className="min-h-[44px] flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium text-slate-400 hover:text-slate-200 transition-colors cursor-pointer disabled:opacity-50"
             >
-              {user ? <UserCheck className="w-4 h-4 text-emerald-400" /> : <LogIn className="w-4 h-4" />}
-              <span>{user ? 'Compte' : 'Connexion'}</span>
+              {isSignedIn ? <UserCheck className="w-4 h-4 text-emerald-400" /> : <LogIn className="w-4 h-4" />}
+              <span>{isSignedIn ? 'Compte' : 'Connexion'}</span>
             </button>
           </div>
         </nav>
@@ -828,10 +824,14 @@ function MainWorkspace() {
                   id="signin-prompt-modal-title"
                   className="font-display text-lg font-bold text-white"
                 >
-                  Connectez-vous pour vous abonner
+                  {inTelegramApp
+                    ? 'Connectez-vous avec Telegram'
+                    : 'Connectez-vous pour vous abonner'}
                 </h2>
                 <p className="mt-1.5 text-sm text-slate-300 leading-relaxed">
-                  Pour activer votre abonnement Pro et accéder à toutes les prédictions, connectez-vous d’abord avec votre compte Google.
+                  {inTelegramApp
+                    ? 'Pour activer votre abonnement Pro et accéder à toutes les prédictions, connectez-vous directement avec votre compte Telegram.'
+                    : 'Pour activer votre abonnement Pro et accéder à toutes les prédictions, connectez-vous d’abord avec votre compte Google.'}
                 </p>
               </div>
             </div>
@@ -852,7 +852,7 @@ function MainWorkspace() {
                   className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-xs sm:text-sm font-medium text-slate-100 bg-slate-800 hover:bg-slate-700 border border-slate-600 rounded-xl transition-colors cursor-pointer"
                 >
                   <ExternalLink className="w-4 h-4" />
-                  Navigateur
+                  Google (navigateur)
                 </button>
               )}
               <button
@@ -861,7 +861,11 @@ function MainWorkspace() {
                 onClick={handlePromptSignIn}
                 className="px-4 py-2.5 text-xs sm:text-sm font-semibold text-slate-950 bg-emerald-400 hover:bg-emerald-300 rounded-xl transition-colors cursor-pointer disabled:opacity-60 shadow-md shadow-emerald-900/30"
               >
-                {loadingAction ? 'Connexion…' : 'Se connecter avec Google'}
+                {loadingAction
+                  ? 'Connexion…'
+                  : inTelegramApp
+                  ? 'Se connecter avec Telegram'
+                  : 'Se connecter avec Google'}
               </button>
             </div>
           </div>
@@ -896,7 +900,14 @@ function MainWorkspace() {
                 </h2>
                 <p className="mt-1.5 text-sm text-slate-300 leading-relaxed">
                   Voulez-vous vraiment vous déconnecter de votre compte CoteMaître
-                  {profile?.email || user?.email ? ` (${profile?.email || user?.email})` : ''} ?
+                  {profile?.telegramUsername
+                    ? ` (@${profile.telegramUsername})`
+                    : profile?.email || user?.email
+                    ? ` (${profile?.email || user?.email})`
+                    : profile?.displayName
+                    ? ` (${profile.displayName})`
+                    : ''}{' '}
+                  ?
                 </p>
               </div>
             </div>
