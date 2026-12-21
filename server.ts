@@ -595,6 +595,7 @@ function enforceSingleFreeMostProbable(items: AutomatedPrediction[]): AutomatedP
         pickedAt: new Date().toISOString(),
       };
       saveDailyFreeState(dailyFreeState);
+      void notifyDailyFreePickToTelegramUsers(chosen, todayKey);
     }
   }
 
@@ -892,6 +893,297 @@ async function resolveTelegramBotUsername(): Promise<string | null> {
   return null;
 }
 
+let registeredTelegramWebhookUrl: string | null = null;
+let lastWebhookAttemptAt = 0;
+let cachedTelegramPublicOrigin: string | null = null;
+
+function getTelegramWebhookSecret(): string | null {
+  const botToken = process.env.TELEGRAM_BOT_TOKEN?.trim();
+  if (!botToken) return null;
+  return crypto
+    .createHmac('sha256', botToken)
+    .update('cotemaitre-tg-webhook-secret')
+    .digest('hex');
+}
+
+function getPreferredPublicOrigin(req?: express.Request): string | null {
+  const envOrigin = (
+    process.env.RENDER_EXTERNAL_URL?.trim() ||
+    process.env.APP_URL?.trim() ||
+    ''
+  ).replace(/\/+$/, '');
+  if (envOrigin.startsWith('https://')) {
+    cachedTelegramPublicOrigin = envOrigin;
+    return envOrigin;
+  }
+  if (req) {
+    const host = (req.get('host') || '').trim();
+    if (host && !host.includes('localhost') && !host.includes('127.0.0.1')) {
+      const proto =
+        req.protocol === 'https' || host.includes('onrender.com') || host.includes('.run.app')
+          ? 'https'
+          : req.protocol;
+      if (proto === 'https') {
+        const resolved = `https://${host}`;
+        cachedTelegramPublicOrigin = resolved;
+        return resolved;
+      }
+    }
+  }
+  return cachedTelegramPublicOrigin;
+}
+
+async function sendTelegramBotMessage(
+  chatId: number,
+  text: string,
+  buttonLabel = 'Ouvrir CoteMaître',
+  startParam?: string,
+): Promise<boolean> {
+  const botToken = process.env.TELEGRAM_BOT_TOKEN?.trim();
+  if (!botToken || typeof chatId !== 'number' || !Number.isSafeInteger(chatId) || chatId <= 0) {
+    return false;
+  }
+
+  const origin = cachedTelegramPublicOrigin || getPreferredPublicOrigin();
+  const payload: Record<string, unknown> = {
+    chat_id: chatId,
+    text,
+  };
+
+  if (origin && origin.startsWith('https://')) {
+    const webAppUrl = startParam
+      ? `${origin}/?startapp=${encodeURIComponent(startParam)}`
+      : `${origin}/`;
+    payload.reply_markup = {
+      inline_keyboard: [
+        [
+          {
+            text: buttonLabel,
+            web_app: { url: webAppUrl },
+          },
+        ],
+      ],
+    };
+  }
+
+  try {
+    const res = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = (await res.json().catch(() => ({}))) as { ok?: boolean };
+    return res.ok && Boolean(data.ok);
+  } catch {
+    return false;
+  }
+}
+
+async function ensureTelegramWebhookRegistered(origin: string): Promise<void> {
+  const botToken = process.env.TELEGRAM_BOT_TOKEN?.trim();
+  const secret = getTelegramWebhookSecret();
+  if (!botToken || !secret || !origin.startsWith('https://')) return;
+
+  const targetWebhook = `${origin.replace(/\/+$/, '')}/api/telegram/webhook`;
+  if (registeredTelegramWebhookUrl !== targetWebhook && Date.now() - lastWebhookAttemptAt >= 60_000) {
+    lastWebhookAttemptAt = Date.now();
+    try {
+      const res = await fetch(`https://api.telegram.org/bot${botToken}/setWebhook`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          url: targetWebhook,
+          secret_token: secret,
+          allowed_updates: ['message'],
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { ok?: boolean };
+      if (res.ok && data.ok) {
+        registeredTelegramWebhookUrl = targetWebhook;
+      }
+    } catch {
+      // non-fatal; retried after cooldown
+    }
+  }
+
+  void ensureTelegramBotProfileConfigured(origin);
+}
+
+const TELEGRAM_BOT_CONFIG_PATH = path.join(DATA_DIR, 'telegram-bot-config.json');
+const TELEGRAM_BOT_CONFIG_VERSION = 1;
+let telegramBotProfileSyncPromise: Promise<void> | null = null;
+let telegramBotProfileFullySynced = false;
+let lastBotProfileSyncAttemptAt = 0;
+
+interface TelegramBotConfigCache {
+  textSyncedVersion?: number;
+  menuSyncedOrigin?: string;
+  avatarSyncedHash?: string;
+}
+
+function readTelegramBotConfigCache(): TelegramBotConfigCache {
+  try {
+    if (!fs.existsSync(TELEGRAM_BOT_CONFIG_PATH)) return {};
+    return JSON.parse(fs.readFileSync(TELEGRAM_BOT_CONFIG_PATH, 'utf8')) as TelegramBotConfigCache;
+  } catch {
+    return {};
+  }
+}
+
+function writeTelegramBotConfigCache(cache: TelegramBotConfigCache): void {
+  try {
+    ensureDataDir();
+    fs.writeFileSync(TELEGRAM_BOT_CONFIG_PATH, JSON.stringify(cache, null, 2), 'utf8');
+  } catch {
+    // ignore cache write failure
+  }
+}
+
+async function callTelegramBotJson(
+  botToken: string,
+  method: string,
+  body: Record<string, unknown>,
+): Promise<boolean> {
+  try {
+    const res = await fetch(`https://api.telegram.org/bot${botToken}/${method}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const data = (await res.json().catch(() => ({}))) as { ok?: boolean };
+    return res.ok && Boolean(data.ok);
+  } catch {
+    return false;
+  }
+}
+
+async function ensureTelegramBotProfileConfigured(origin: string): Promise<void> {
+  const botToken = process.env.TELEGRAM_BOT_TOKEN?.trim();
+  if (!botToken || !origin.startsWith('https://')) return;
+  if (telegramBotProfileFullySynced) return;
+  if (telegramBotProfileSyncPromise) return telegramBotProfileSyncPromise;
+  if (Date.now() - lastBotProfileSyncAttemptAt < 60_000) return;
+
+  const cache = readTelegramBotConfigCache();
+  const avatarPath = path.resolve(
+    __dirname,
+    'src',
+    'assets',
+    'images',
+    'bot_avatar_logo_1797859111882.jpg',
+  );
+  let avatarBytes: Buffer | null = null;
+  let avatarHash = '';
+  if (fs.existsSync(avatarPath)) {
+    try {
+      avatarBytes = fs.readFileSync(avatarPath);
+      avatarHash = crypto.createHash('sha256').update(avatarBytes).digest('hex');
+    } catch {
+      avatarBytes = null;
+    }
+  }
+
+  const needsTextSync = cache.textSyncedVersion !== TELEGRAM_BOT_CONFIG_VERSION;
+  const needsMenuSync = cache.menuSyncedOrigin !== origin;
+  const needsAvatarSync = Boolean(avatarBytes && avatarHash && cache.avatarSyncedHash !== avatarHash);
+
+  if (!needsTextSync && !needsMenuSync && !needsAvatarSync) {
+    telegramBotProfileFullySynced = true;
+    return;
+  }
+
+  lastBotProfileSyncAttemptAt = Date.now();
+  telegramBotProfileSyncPromise = (async () => {
+    const nextCache: TelegramBotConfigCache = { ...cache };
+
+    if (needsTextSync) {
+      const shortDesc =
+        '1 prono foot gratuit chaque jour & analyses IA sur les 6 plus grands championnats européens.';
+      const fullDesc =
+        '⚽ Bienvenue sur CoteMaître !\n\n' +
+        'Chaque jour, profite d’1 pronostic gratuit sélectionné par notre algorithme + l’IA sur les 6 championnats européens.\n\n' +
+        'Appuie sur Démarrer puis sur Ouvrir CoteMaître pour accéder aux analyses, au classement et au parrainage.';
+      const commands = [
+        { command: 'start', description: 'Ouvrir CoteMaître et voir le prono du jour' },
+        { command: 'notif', description: 'Activer les alertes quotidiennes' },
+        { command: 'stop', description: 'Couper les alertes quotidiennes' },
+      ];
+
+      const [nameOk, shortOk, descOk, cmdOk] = await Promise.all([
+        callTelegramBotJson(botToken, 'setMyName', { name: 'CoteMaître' }),
+        callTelegramBotJson(botToken, 'setMyShortDescription', { short_description: shortDesc }),
+        callTelegramBotJson(botToken, 'setMyDescription', { description: fullDesc }),
+        callTelegramBotJson(botToken, 'setMyCommands', { commands }),
+      ]);
+      await Promise.all([
+        callTelegramBotJson(botToken, 'setMyName', { name: 'CoteMaître', language_code: 'fr' }),
+        callTelegramBotJson(botToken, 'setMyShortDescription', {
+          short_description: shortDesc,
+          language_code: 'fr',
+        }),
+        callTelegramBotJson(botToken, 'setMyDescription', {
+          description: fullDesc,
+          language_code: 'fr',
+        }),
+        callTelegramBotJson(botToken, 'setMyCommands', { commands, language_code: 'fr' }),
+      ]);
+
+      if (nameOk || shortOk || descOk || cmdOk) {
+        nextCache.textSyncedVersion = TELEGRAM_BOT_CONFIG_VERSION;
+      }
+    }
+
+    if (needsMenuSync) {
+      const menuOk = await callTelegramBotJson(botToken, 'setChatMenuButton', {
+        menu_button: {
+          type: 'web_app',
+          text: 'Ouvrir CoteMaître',
+          web_app: { url: `${origin.replace(/\/+$/, '')}/` },
+        },
+      });
+      if (menuOk) {
+        nextCache.menuSyncedOrigin = origin;
+      }
+    }
+
+    if (needsAvatarSync && avatarBytes) {
+      try {
+        const form = new FormData();
+        form.append('photo', JSON.stringify({ type: 'static', photo: 'attach://avatar' }));
+        form.append(
+          'avatar',
+          new Blob([new Uint8Array(avatarBytes)], { type: 'image/jpeg' }),
+          'cotemaitre-avatar.jpg',
+        );
+        const res = await fetch(`https://api.telegram.org/bot${botToken}/setMyProfilePhoto`, {
+          method: 'POST',
+          body: form,
+        });
+        const data = (await res.json().catch(() => ({}))) as { ok?: boolean };
+        if (res.ok && data.ok) {
+          nextCache.avatarSyncedHash = avatarHash;
+        }
+      } catch {
+        // non-fatal; retried on next window if needed
+      }
+    }
+
+    writeTelegramBotConfigCache(nextCache);
+    if (
+      nextCache.textSyncedVersion === TELEGRAM_BOT_CONFIG_VERSION &&
+      nextCache.menuSyncedOrigin === origin &&
+      (!avatarHash || nextCache.avatarSyncedHash === avatarHash)
+    ) {
+      telegramBotProfileFullySynced = true;
+    }
+    void resolveTelegramBotUsername();
+  })().finally(() => {
+    telegramBotProfileSyncPromise = null;
+  });
+
+  return telegramBotProfileSyncPromise;
+}
+
 interface TelegramUserRecord {
   uid: string;
   telegramId: number;
@@ -914,6 +1206,8 @@ interface TelegramUserRecord {
   totalPaidReferrals?: number;
   availableProRewards?: number;
   claimedProRewards?: number;
+  notificationsEnabled?: boolean;
+  lastDailyNotifiedDay?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -956,8 +1250,10 @@ loadTelegramUsersFromDisk();
 function normalizeTelegramUserRecord(rec: TelegramUserRecord): {
   record: TelegramUserRecord;
   changed: boolean;
+  proExpiredNow: boolean;
 } {
   let changed = false;
+  let proExpiredNow = false;
   const next = { ...rec };
   const today = new Date().toISOString().slice(0, 10);
 
@@ -976,6 +1272,7 @@ function normalizeTelegramUserRecord(rec: TelegramUserRecord): {
       next.subscriptionEndsAt = null;
       next.updatedAt = new Date().toISOString();
       changed = true;
+      proExpiredNow = true;
     }
   }
 
@@ -1007,8 +1304,96 @@ function normalizeTelegramUserRecord(rec: TelegramUserRecord): {
   ) {
     next.claimedProRewards = 0;
   }
+  if (typeof next.notificationsEnabled !== 'boolean') {
+    next.notificationsEnabled = true;
+  }
 
-  return { record: next, changed };
+  return { record: next, changed, proExpiredNow };
+}
+
+function notifyTelegramProExpired(rec: TelegramUserRecord): void {
+  const text =
+    '⏳ Ton Pass Pro CoteMaître vient d’arriver à échéance.\n\n' +
+    'Renouvelle ton accès ou invite des amis pour continuer à débloquer tous nos pronostics et analyses IA en illimité.';
+  void sendTelegramBotMessage(rec.telegramId, text, 'Renouveler mon Pass Pro', 'tab_abonnement');
+}
+
+function formatParisDateFr(isoString: string): string {
+  try {
+    return new Date(isoString).toLocaleDateString('fr-FR', {
+      timeZone: 'Europe/Paris',
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+    });
+  } catch {
+    return isoString.slice(0, 10);
+  }
+}
+
+let activeDailyBroadcastKey: string | null = null;
+
+async function notifyDailyFreePickToTelegramUsers(
+  pick: AutomatedPrediction,
+  dayKey: string,
+): Promise<void> {
+  if (!process.env.TELEGRAM_BOT_TOKEN?.trim() || telegramUsers.size === 0) return;
+  if (activeDailyBroadcastKey === dayKey) return;
+  activeDailyBroadcastKey = dayKey;
+
+  let timeLabel = '';
+  if (pick.kickoffAt) {
+    try {
+      timeLabel = new Intl.DateTimeFormat('fr-FR', {
+        timeZone: 'Europe/Paris',
+        hour: '2-digit',
+        minute: '2-digit',
+      })
+        .format(new Date(pick.kickoffAt))
+        .replace(':', 'h');
+    } catch {
+      timeLabel = '';
+    }
+  }
+
+  const text =
+    '⚽ Pronostic gratuit du jour disponible !\n\n' +
+    `${pick.homeTeam} vs ${pick.awayTeam} (${pick.league}${timeLabel ? ` • ${timeLabel}` : ''})\n\n` +
+    'Notre sélection du jour vient d’être publiée. Ouvre l’application pour voir l’analyse complète :';
+
+  let anyModified = false;
+  try {
+    for (const raw of Array.from(telegramUsers.values())) {
+      const { record, changed, proExpiredNow } = normalizeTelegramUserRecord(raw);
+      if (changed) {
+        telegramUsers.set(record.uid, record);
+        anyModified = true;
+      }
+      if (proExpiredNow) {
+        notifyTelegramProExpired(record);
+      }
+      if (record.notificationsEnabled === false || record.lastDailyNotifiedDay === dayKey) {
+        continue;
+      }
+      const sent = await sendTelegramBotMessage(record.telegramId, text, 'Voir le prono du jour');
+      if (sent) {
+        telegramUsers.set(record.uid, {
+          ...record,
+          lastDailyNotifiedDay: dayKey,
+          updatedAt: new Date().toISOString(),
+        });
+        anyModified = true;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 80));
+    }
+  } finally {
+    if (anyModified) {
+      saveTelegramUsersToDisk();
+    }
+    if (activeDailyBroadcastKey === dayKey) {
+      activeDailyBroadcastKey = null;
+    }
+  }
 }
 
 interface VerifiedTelegramIdentity {
@@ -1142,10 +1527,13 @@ function verifyTelegramBearerToken(authHeader: string | undefined): TelegramUser
     }
     const existing = telegramUsers.get(parsed.uid);
     if (!existing) return null;
-    const { record, changed } = normalizeTelegramUserRecord(existing);
+    const { record, changed, proExpiredNow } = normalizeTelegramUserRecord(existing);
     if (changed) {
       telegramUsers.set(record.uid, record);
       saveTelegramUsersToDisk();
+    }
+    if (proExpiredNow) {
+      notifyTelegramProExpired(record);
     }
     return record;
   } catch {
@@ -3183,7 +3571,10 @@ function creditReferrerForPaidSubscription(invitee: TelegramUserRecord, nowIso: 
   const rawReferrer = telegramUsers.get(invitee.referredByUid);
   if (!rawReferrer) return false;
 
-  const { record: referrer } = normalizeTelegramUserRecord(rawReferrer);
+  const { record: referrer, proExpiredNow } = normalizeTelegramUserRecord(rawReferrer);
+  if (proExpiredNow) {
+    notifyTelegramProExpired(referrer);
+  }
   const nextCycleTotal = (referrer.referralCyclePaidCount ?? 0) + 1;
   const earnedPasses = Math.floor(nextCycleTotal / TELEGRAM_REFERRAL_TARGET);
   const remainder = nextCycleTotal % TELEGRAM_REFERRAL_TARGET;
@@ -3199,10 +3590,37 @@ function creditReferrerForPaidSubscription(invitee: TelegramUserRecord, nowIso: 
 
   invitee.referralPaidCounted = true;
   invitee.referralPaidAt = nowIso;
+
+  if (earnedPasses > 0) {
+    const text =
+      `🏆 Félicitations ! ${invitee.displayName} vient de s’abonner.\n\n` +
+      'Tu viens d’atteindre 5/5 filleuls abonnés et de débloquer 1 mois Pro gratuit !\n\n' +
+      'Active-le quand tu veux depuis ton espace Parrainage :';
+    void sendTelegramBotMessage(
+      updatedReferrer.telegramId,
+      text,
+      'Activer mon mois Pro',
+      'tab_parrainage',
+    );
+  } else {
+    const remaining = TELEGRAM_REFERRAL_TARGET - remainder;
+    const text =
+      `✅ ${invitee.displayName} vient de prendre un abonnement CoteMaître !\n\n` +
+      `Progression de ton cycle : ${remainder}/${TELEGRAM_REFERRAL_TARGET}.\n` +
+      `Encore ${remaining} abonné${remaining > 1 ? 's' : ''} pour débloquer ton mois Pro offert.`;
+    void sendTelegramBotMessage(
+      updatedReferrer.telegramId,
+      text,
+      'Voir mon parrainage',
+      'tab_parrainage',
+    );
+  }
+
   return true;
 }
 
 app.post('/api/telegram/auth', (req, res) => {
+  getPreferredPublicOrigin(req);
   const initData = typeof req.body?.initData === 'string' ? req.body.initData.trim() : '';
   if (!initData) {
     res.status(400).json({ error: 'Données Telegram manquantes.' });
@@ -3237,22 +3655,32 @@ app.post('/api/telegram/auth', (req, res) => {
       ? `tg_${referrerTgId}`
       : null;
 
+  let newlyAttributedReferrerUid: string | null = null;
   let record: TelegramUserRecord;
   if (existing) {
+    const canAttachReferrer =
+      !existing.referredByUid &&
+      !existing.referralPaidCounted &&
+      !existing.hasUsedIntroOffer &&
+      Boolean(candidateReferrerUid);
+    if (canAttachReferrer && candidateReferrerUid) {
+      newlyAttributedReferrerUid = candidateReferrerUid;
+    }
     const normalized = normalizeTelegramUserRecord({
       ...existing,
       displayName: check.user.displayName,
       telegramUsername: check.user.username,
-      referredByUid:
-        existing.referredByUid ??
-        (!existing.referralPaidCounted && !existing.hasUsedIntroOffer ? candidateReferrerUid : null),
+      referredByUid: existing.referredByUid ?? (canAttachReferrer ? candidateReferrerUid : null),
       referralJoinedAt:
-        existing.referralJoinedAt ??
-        (!existing.referredByUid && !existing.hasUsedIntroOffer && candidateReferrerUid ? nowIso : null),
+        existing.referralJoinedAt ?? (canAttachReferrer ? nowIso : null),
       updatedAt: nowIso,
     });
     record = normalized.record;
+    if (normalized.proExpiredNow) {
+      notifyTelegramProExpired(record);
+    }
   } else {
+    newlyAttributedReferrerUid = candidateReferrerUid;
     record = {
       uid,
       telegramId: check.user.id,
@@ -3275,6 +3703,8 @@ app.post('/api/telegram/auth', (req, res) => {
       totalPaidReferrals: 0,
       availableProRewards: 0,
       claimedProRewards: 0,
+      notificationsEnabled: true,
+      lastDailyNotifiedDay: null,
       createdAt: nowIso,
       updatedAt: nowIso,
     };
@@ -3283,11 +3713,27 @@ app.post('/api/telegram/auth', (req, res) => {
   telegramUsers.set(uid, record);
   saveTelegramUsersToDisk();
 
+  if (newlyAttributedReferrerUid) {
+    const referrer = telegramUsers.get(newlyAttributedReferrerUid);
+    if (referrer) {
+      const text =
+        `🎉 ${record.displayName} vient de rejoindre CoteMaître via ton lien !\n\n` +
+        'Dès qu’il passe au Pass Pro, ton compteur de parrainage avance (+1 vers ton mois Pro gratuit).';
+      void sendTelegramBotMessage(
+        referrer.telegramId,
+        text,
+        'Voir mon parrainage',
+        'tab_parrainage',
+      );
+    }
+  }
+
   const token = issueTelegramSessionToken(uid, check.user.id);
   res.json({ token, profile: record });
 });
 
 app.get('/api/telegram/me', (req, res) => {
+  getPreferredPublicOrigin(req);
   const record = verifyTelegramBearerToken(req.headers.authorization);
   if (!record) {
     res.status(401).json({ error: 'Session Telegram expirée.' });
@@ -3297,6 +3743,7 @@ app.get('/api/telegram/me', (req, res) => {
 });
 
 app.post('/api/telegram/plan', (req, res) => {
+  getPreferredPublicOrigin(req);
   const record = verifyTelegramBearerToken(req.headers.authorization);
   if (!record) {
     res.status(401).json({ error: 'Session Telegram expirée.' });
@@ -3327,10 +3774,20 @@ app.post('/api/telegram/plan', (req, res) => {
   }
   telegramUsers.set(updated.uid, updated);
   saveTelegramUsersToDisk();
+
+  if (nextPlan === 'pro' && nextEndsAt) {
+    const expiryStr = formatParisDateFr(nextEndsAt);
+    const text =
+      `⚡ Ton Pass Pro CoteMaître est activé jusqu’au ${expiryStr} !\n\n` +
+      'Tous les pronostics, scores exacts et analyses IA sont désormais débloqués.';
+    void sendTelegramBotMessage(updated.telegramId, text, 'Ouvrir CoteMaître');
+  }
+
   res.json({ profile: updated });
 });
 
 app.get('/api/telegram/referral', async (req, res) => {
+  getPreferredPublicOrigin(req);
   const record = verifyTelegramBearerToken(req.headers.authorization);
   if (!record) {
     res.status(401).json({ error: 'Session Telegram expirée.' });
@@ -3341,6 +3798,7 @@ app.get('/api/telegram/referral', async (req, res) => {
 });
 
 app.post('/api/telegram/referral/activate', async (req, res) => {
+  getPreferredPublicOrigin(req);
   const record = verifyTelegramBearerToken(req.headers.authorization);
   if (!record) {
     res.status(401).json({ error: 'Session Telegram expirée.' });
@@ -3376,6 +3834,12 @@ app.post('/api/telegram/referral/activate', async (req, res) => {
   telegramUsers.set(updated.uid, updated);
   saveTelegramUsersToDisk();
 
+  const expiryStr = formatParisDateFr(nextEndsAt);
+  const text =
+    `🎁 Ton mois Pro gratuit est activé jusqu’au ${expiryStr} !\n\n` +
+    'Profite de tous les pronostics et analyses IA CoteMaître en illimité.';
+  void sendTelegramBotMessage(updated.telegramId, text, 'Ouvrir CoteMaître');
+
   const botUsername = await resolveTelegramBotUsername();
   res.json({
     profile: updated,
@@ -3405,6 +3869,104 @@ app.post('/api/telegram/bankroll', (req, res) => {
   telegramUsers.set(updated.uid, updated);
   saveTelegramUsersToDisk();
   res.json({ profile: updated });
+});
+
+app.post('/api/telegram/webhook', async (req, res) => {
+  getPreferredPublicOrigin(req);
+  const botToken = process.env.TELEGRAM_BOT_TOKEN?.trim();
+  const expectedSecret = getTelegramWebhookSecret();
+  if (!botToken || !expectedSecret) {
+    res.status(503).json({ error: 'Telegram bot non configuré.' });
+    return;
+  }
+
+  const headerRaw = req.headers['x-telegram-bot-api-secret-token'];
+  const incomingSecret = typeof headerRaw === 'string' ? headerRaw.trim() : '';
+  const a = Buffer.from(incomingSecret, 'utf8');
+  const b = Buffer.from(expectedSecret, 'utf8');
+  if (!incomingSecret || a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    res.status(401).json({ error: 'Unauthorized' });
+    return;
+  }
+
+  const message = req.body?.message as
+    | {
+        text?: unknown;
+        chat?: { id?: unknown; type?: unknown };
+        from?: { first_name?: unknown };
+      }
+    | undefined;
+
+  const chatId = message?.chat?.id;
+  const chatType = message?.chat?.type;
+  const rawText = typeof message?.text === 'string' ? message.text.trim() : '';
+
+  if (typeof chatId !== 'number' || !Number.isSafeInteger(chatId) || chatType !== 'private' || !rawText) {
+    res.json({ ok: true });
+    return;
+  }
+
+  const commandToken = rawText.startsWith('/')
+    ? rawText.split(/\s+/)[0].toLowerCase().split('@')[0]
+    : '';
+  const isStart = commandToken === '/start';
+  const isStop = commandToken === '/stop';
+  const isNotif = commandToken === '/notif' || commandToken === '/alertes';
+  const isPlainMessage = !rawText.startsWith('/');
+
+  if (isStop) {
+    const uid = `tg_${chatId}`;
+    const existing = telegramUsers.get(uid);
+    if (existing) {
+      telegramUsers.set(uid, {
+        ...existing,
+        notificationsEnabled: false,
+        updatedAt: new Date().toISOString(),
+      });
+      saveTelegramUsersToDisk();
+    }
+    await sendTelegramBotMessage(
+      chatId,
+      '🔕 Les alertes quotidiennes sont désactivées.\n\nEnvoie /notif à tout moment pour les réactiver, ou ouvre directement l’application :',
+      'Ouvrir CoteMaître',
+    );
+    res.json({ ok: true });
+    return;
+  }
+
+  if (isNotif) {
+    const uid = `tg_${chatId}`;
+    const existing = telegramUsers.get(uid);
+    if (existing) {
+      telegramUsers.set(uid, {
+        ...existing,
+        notificationsEnabled: true,
+        updatedAt: new Date().toISOString(),
+      });
+      saveTelegramUsersToDisk();
+    }
+    await sendTelegramBotMessage(
+      chatId,
+      '🔔 Les alertes quotidiennes sont activées !\n\nTu recevras chaque jour le pronostic gratuit et tes infos de parrainage directement ici :',
+      'Ouvrir CoteMaître',
+    );
+    res.json({ ok: true });
+    return;
+  }
+
+  if (isStart || isPlainMessage) {
+    const startArg = isStart ? rawText.split(/\s+/).slice(1).join(' ').trim() : '';
+    const validStartRef = /^ref_[1-9][0-9]{1,19}$/.test(startArg) ? startArg : undefined;
+
+    const firstName =
+      typeof message?.from?.first_name === 'string' ? message.from.first_name.trim().slice(0, 40) : '';
+    const greeting = firstName ? `Bienvenue ${firstName} sur CoteMaître !` : 'Bienvenue sur CoteMaître !';
+    const welcomeText = `${greeting}\n\nRetrouve chaque jour 1 pronostic foot offert et nos meilleures analyses sur les 6 plus grands championnats européens.\n\nAppuie sur le bouton ci-dessous pour ouvrir l’application :`;
+
+    await sendTelegramBotMessage(chatId, welcomeText, 'Ouvrir CoteMaître', validStartRef);
+  }
+
+  res.json({ ok: true });
 });
 
 app.post('/api/telegram/quota', (req, res) => {
@@ -3532,6 +4094,7 @@ async function ensureFreshLiveSlate(): Promise<'live' | 'sample'> {
 }
 
 app.get('/api/predictions/slate', async (req, res) => {
+  getPreferredPublicOrigin(req);
   const source = await ensureFreshLiveSlate();
 
   const nowMs = Date.now();
@@ -3681,7 +4244,11 @@ async function startServer() {
         index: false,
       }),
     );
-    app.get('*', (_req, res) => {
+    app.get('*', (req, res) => {
+      const reqOrigin = getPreferredPublicOrigin(req);
+      if (reqOrigin) {
+        void ensureTelegramWebhookRegistered(reqOrigin);
+      }
       const indexFile = path.join(distPath, 'index.html');
       if (fs.existsSync(indexFile)) {
         res.setHeader('Cache-Control', 'no-cache');
@@ -3705,8 +4272,31 @@ async function startServer() {
     }
   }, 10 * 60 * 1000);
 
+  // Check Telegram Pass Pro expirations every hour so expired members get notified promptly
+  setInterval(() => {
+    if (!process.env.TELEGRAM_BOT_TOKEN?.trim() || telegramUsers.size === 0) return;
+    let changedAny = false;
+    for (const raw of Array.from(telegramUsers.values())) {
+      const { record, changed, proExpiredNow } = normalizeTelegramUserRecord(raw);
+      if (changed) {
+        telegramUsers.set(record.uid, record);
+        changedAny = true;
+      }
+      if (proExpiredNow) {
+        notifyTelegramProExpired(record);
+      }
+    }
+    if (changedAny) {
+      saveTelegramUsersToDisk();
+    }
+  }, 60 * 60 * 1000);
+
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`CoteMaître Football server listening on http://0.0.0.0:${PORT}`);
+    const bootOrigin = getPreferredPublicOrigin();
+    if (bootOrigin) {
+      void ensureTelegramWebhookRegistered(bootOrigin);
+    }
   });
 }
 

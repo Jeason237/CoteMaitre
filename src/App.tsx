@@ -7,6 +7,7 @@ import { Header, type NavTab } from './components/Header';
 import type { LegalTab } from './components/LegalModal';
 import { PredictionsFeed } from './components/PredictionsFeed';
 import {
+  getTelegramTargetTab,
   getTelegramUser,
   hapticFeedback,
   initTelegramMiniApp,
@@ -227,6 +228,14 @@ function MainWorkspace() {
     const detected = isTelegramMiniApp();
     setInTelegramApp(detected);
     setTgUser(getTelegramUser());
+    if (detected) {
+      const targetTab = getTelegramTargetTab();
+      if (targetTab === 'parrainage') {
+        setActiveTab('parrainage');
+      } else if (targetTab === 'abonnement') {
+        setActiveTab('abonnement');
+      }
+    }
 
     void fetchSlate(true);
     void fetchPublicSiteSettings().then((loaded) => {

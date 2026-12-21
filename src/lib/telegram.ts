@@ -297,6 +297,24 @@ export function getTelegramStartParam(): string | null {
   return null;
 }
 
+export function getTelegramTargetTab(): 'parrainage' | 'abonnement' | null {
+  const tg = getWebApp();
+  const fromSdk = tg?.initDataUnsafe?.start_param?.trim() || '';
+  if (fromSdk === 'tab_parrainage') return 'parrainage';
+  if (fromSdk === 'tab_abonnement') return 'abonnement';
+  if (typeof window !== 'undefined') {
+    const params = new URLSearchParams(window.location.search);
+    const candidate = (
+      params.get('tgWebAppStartParam') ||
+      params.get('startapp') ||
+      ''
+    ).trim();
+    if (candidate === 'tab_parrainage') return 'parrainage';
+    if (candidate === 'tab_abonnement') return 'abonnement';
+  }
+  return null;
+}
+
 export function shareTelegramInvite(url: string, text: string): void {
   const cleanUrl = url.trim();
   const cleanText = text.trim();
