@@ -3587,7 +3587,40 @@ app.get('/referral-share.jpg', (_req, res) => {
   const candidates = [
     path.resolve(__dirname, 'public', 'referral-share.jpg'),
     path.resolve(__dirname, 'dist', 'referral-share.jpg'),
+    path.resolve(__dirname, 'src', 'assets', 'images', 'miniapp_banner_logo_1797859111148.jpg'),
     path.resolve(__dirname, 'src', 'assets', 'images', 'referral_share_card_1797856750755.jpg'),
+  ];
+  for (const filePath of candidates) {
+    if (fs.existsSync(filePath)) {
+      res.setHeader('Content-Type', 'image/jpeg');
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.sendFile(filePath);
+      return;
+    }
+  }
+  res.status(404).end();
+});
+
+app.get('/telegram-botpic-512.png', (_req, res) => {
+  const candidates = [
+    path.resolve(__dirname, 'public', 'telegram-botpic-512.png'),
+    path.resolve(__dirname, 'dist', 'telegram-botpic-512.png'),
+  ];
+  for (const filePath of candidates) {
+    if (fs.existsSync(filePath)) {
+      res.setHeader('Content-Type', 'image/png');
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.sendFile(filePath);
+      return;
+    }
+  }
+  res.status(404).end();
+});
+
+app.get('/telegram-banner-640x360.jpg', (_req, res) => {
+  const candidates = [
+    path.resolve(__dirname, 'public', 'telegram-banner-640x360.jpg'),
+    path.resolve(__dirname, 'dist', 'telegram-banner-640x360.jpg'),
   ];
   for (const filePath of candidates) {
     if (fs.existsSync(filePath)) {
