@@ -7,6 +7,7 @@ import {
   type LeagueKey,
 } from '../types/sports';
 import { PredictionCard } from './PredictionCard';
+import { hapticFeedback } from '../lib/telegram';
 
 interface PredictionsFeedProps {
   predictions: AutomatedPrediction[];
@@ -15,6 +16,7 @@ interface PredictionsFeedProps {
   hasProAccess: boolean;
   planLabel: string;
   dailyFreeStatus?: 'available' | 'used' | 'none_today';
+  telegramFirstName?: string | null;
   onNavigateUpgrade: () => void;
 }
 
@@ -58,6 +60,7 @@ export function PredictionsFeed({
   hasProAccess,
   planLabel,
   dailyFreeStatus = 'available',
+  telegramFirstName = null,
   onNavigateUpgrade,
 }: PredictionsFeedProps) {
   const [leagueFilter, setLeagueFilter] = useState<LeagueKey | 'all'>('all');
@@ -77,6 +80,11 @@ export function PredictionsFeed({
       {/* Page Title & Competition/Tier Filters */}
       <section className="flex flex-col gap-5 border-b border-slate-800/80 pb-5">
         <div>
+          {telegramFirstName && (
+            <p className="mb-1.5 text-xs font-medium text-emerald-400">
+              Bonjour {telegramFirstName} · Mini App Telegram
+            </p>
+          )}
           <h1 className="font-display text-2xl sm:text-4xl font-bold text-white tracking-tight leading-tight">
             Avant-Match & Prédictions Football
           </h1>
@@ -85,13 +93,16 @@ export function PredictionsFeed({
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none pb-1 sm:flex-wrap sm:overflow-visible sm:pb-0">
           {LEAGUE_FILTERS.map((lg) => (
             <button
               key={lg.id}
               type="button"
-              onClick={() => setLeagueFilter(lg.id)}
-              className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+              onClick={() => {
+                hapticFeedback('selection');
+                setLeagueFilter(lg.id);
+              }}
+              className={`min-h-[40px] sm:min-h-0 px-3 py-1.5 text-xs font-medium rounded-lg transition-all whitespace-nowrap shrink-0 cursor-pointer ${
                 leagueFilter === lg.id
                   ? 'bg-gradient-to-r from-emerald-400 to-teal-300 text-slate-950 font-semibold shadow-md shadow-emerald-500/20'
                   : 'bg-[#090F1B]/90 border border-slate-800/90 text-slate-300 hover:border-slate-600 hover:text-white'

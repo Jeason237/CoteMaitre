@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import crypto from 'node:crypto';
 import express from 'express';
 import fs from 'fs';
 import path from 'path';
@@ -2802,6 +2803,68 @@ app.get('/api/health', (_req, res) => {
   res.json({
     ok: true,
     hasFootballDataKey: Boolean(process.env.FOOTBALL_DATA_API_KEY?.trim()),
+    hasTelegramBotToken: Boolean(process.env.TELEGRAM_BOT_TOKEN?.trim()),
+  });
+});
+
+app.post('/api/telegram/verify', (req, res) => {
+  const initData = typeof req.body?.initData === 'string' ? req.body.initData.trim() : '';
+  if (!initData) {
+    res.status(400).json({ ok: false, verified: false, error: 'Missing initData' });
+    return;
+  }
+
+  const params = new URLSearchParams(initData);
+  let parsedUser: Record<string, unknown> | null = null;
+  const userJson = params.get('user');
+  if (userJson) {
+    try {
+      parsedUser = JSON.parse(userJson) as Record<string, unknown>;
+    } catch {
+      parsedUser = null;
+    }
+  }
+
+  const botToken = process.env.TELEGRAM_BOT_TOKEN?.trim();
+  if (!botToken) {
+    res.json({ ok: true, verified: false, configured: false, user: parsedUser });
+    return;
+  }
+
+  const hash = params.get('hash') || '';
+  if (!hash || !/^[0-9a-f]{64}$/i.test(hash)) {
+    res.status(401).json({ ok: false, verified: false, configured: true });
+    return;
+  }
+
+  params.delete('hash');
+  const dataCheckString = Array.from(params.entries())
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([k, v]) => `${k}=${v}`)
+    .join('\n');
+
+  const secretKey = crypto.createHmac('sha256', 'WebAppData').update(botToken).digest();
+  const computedHash = crypto
+    .createHmac('sha256', secretKey)
+    .update(dataCheckString)
+    .digest('hex');
+
+  const a = Buffer.from(computedHash, 'hex');
+  const b = Buffer.from(hash.toLowerCase(), 'hex');
+  const signatureOk = a.length === b.length && crypto.timingSafeEqual(a, b);
+
+  if (!signatureOk) {
+    res.status(401).json({ ok: false, verified: false, configured: true });
+    return;
+  }
+
+  const authDate = Number(params.get('auth_date') || 0);
+  const notExpired = authDate > 0 && Date.now() / 1000 - authDate <= 86400;
+  res.json({
+    ok: true,
+    verified: notExpired,
+    configured: true,
+    user: notExpired ? parsedUser : null,
   });
 });
 

@@ -9,15 +9,26 @@ interface HeaderProps {
   onNavigate: (tab: NavTab) => void;
   onRequestSignOut: () => void;
   isAdmin?: boolean;
+  inTelegramApp?: boolean;
 }
 
-export function Header({ activeTab, onNavigate, onRequestSignOut, isAdmin = false }: HeaderProps) {
+export function Header({
+  activeTab,
+  onNavigate,
+  onRequestSignOut,
+  isAdmin = false,
+  inTelegramApp = false,
+}: HeaderProps) {
   const { authReady, user, profile, signInWithGoogle, loadingAction } = useAuth();
   const isPaid = isAdmin || profile?.plan === 'pro' || profile?.plan === 'elite';
 
   return (
-    <header className="sticky top-0 z-30 bg-[#080D17]/98 border-b border-slate-800/90 shadow-lg shadow-black/25">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3 md:gap-8">
+    <header className="sticky top-0 z-30 bg-[#080D17]/98 border-b border-slate-800/90 shadow-lg shadow-black/25 pt-[var(--tg-safe-top)]">
+      <div
+        className={`max-w-7xl mx-auto px-4 sm:px-6 flex items-center justify-between gap-3 md:gap-8 ${
+          inTelegramApp ? 'h-14' : 'h-16'
+        }`}
+      >
         <button
           type="button"
           onClick={() => onNavigate('pronostics')}

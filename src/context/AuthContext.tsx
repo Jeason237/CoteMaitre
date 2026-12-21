@@ -8,15 +8,18 @@ import {
   type ReactNode,
 } from 'react';
 import {
+  getRedirectResult,
   GoogleAuthProvider,
   onAuthStateChanged,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   type User,
 } from 'firebase/auth';
 import { doc, getDoc, serverTimestamp, setDoc, Timestamp, updateDoc } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { ADMIN_EMAIL } from '../lib/lockedPredictions';
+import { isTelegramMiniApp, isTelegramMobileWebView } from '../lib/telegram';
 import type { PlanTier, UserProfile } from '../types/sports';
 
 interface AuthContextValue {
@@ -69,7 +72,9 @@ function translateAuthError(err: unknown): string | null {
     return null;
   }
   if (code === 'auth/popup-blocked') {
-    return 'La fenêtre de connexion Google a été bloquée par votre navigateur. Autorisez les fenêtres pop-up puis réessayez.';
+    return isTelegramMiniApp()
+      ? 'La connexion Google est limitée dans la fenêtre intégrée de Telegram. Ouvrez CoteMaître dans votre navigateur (Chrome ou Safari) pour vous connecter.'
+      : 'La fenêtre de connexion Google a été bloquée par votre navigateur. Autorisez les fenêtres pop-up puis réessayez.';
   }
   if (code === 'auth/network-request-failed') {
     return 'Problème de connexion réseau. Vérifiez votre accès internet puis réessayez.';
@@ -85,6 +90,9 @@ function translateAuthError(err: unknown): string | null {
   }
   if (code === 'auth/user-disabled') {
     return 'Ce compte a été désactivé.';
+  }
+  if (isTelegramMiniApp()) {
+    return 'Google bloque parfois la connexion directement dans Telegram. Utilisez « Ouvrir dans le navigateur » ci-contre (Chrome ou Safari) pour vous connecter.';
   }
   return 'La connexion n’a pas pu aboutir. Veuillez réessayer dans un instant.';
 }
@@ -234,6 +242,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   useEffect(() => {
+    void getRedirectResult(auth).catch((err) => {
+      const friendly = translateAuthError(err);
+      if (friendly) setAuthError(friendly);
+    });
+
     const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
       const seq = ++authSeqRef.current;
 
@@ -286,8 +299,24 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try {
       const provider = new GoogleAuthProvider();
       provider.setCustomParameters({ prompt: 'select_account' });
-      const cred = await signInWithPopup(auth, provider);
-      return cred.user;
+      if (isTelegramMobileWebView()) {
+        await signInWithRedirect(auth, provider);
+        return null;
+      }
+      try {
+        const cred = await signInWithPopup(auth, provider);
+        return cred.user;
+      } catch (popupErr) {
+        const code = getFirebaseAuthCode(popupErr);
+        if (
+          code === 'auth/popup-blocked' ||
+          code === 'auth/operation-not-supported-in-this-environment'
+        ) {
+          await signInWithRedirect(auth, provider);
+          return null;
+        }
+        throw popupErr;
+      }
     } catch (err) {
       const friendly = translateAuthError(err);
       if (friendly) {

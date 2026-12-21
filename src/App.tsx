@@ -1,11 +1,22 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { LogIn, LogOut } from 'lucide-react';
+import { Crown, ExternalLink, LogIn, LogOut, ShieldCheck, Trophy, UserCheck } from 'lucide-react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { AnimatedPitchBackdrop } from './components/AnimatedPitchBackdrop';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Header, type NavTab } from './components/Header';
 import type { LegalTab } from './components/LegalModal';
 import { PredictionsFeed } from './components/PredictionsFeed';
+import {
+  getTelegramInitData,
+  getTelegramUser,
+  hapticFeedback,
+  initTelegramMiniApp,
+  isTelegramMiniApp,
+  openCurrentAppInBrowser,
+  openExternalSafeUrl,
+  syncTelegramBackButton,
+  type TelegramLaunchUser,
+} from './lib/telegram';
 import {
   PLAN_META,
   type AiModelStatusItem,
@@ -101,6 +112,8 @@ function MainWorkspace() {
   const [usersOverview, setUsersOverview] = useState<AdminUsersOverview | null>(null);
   const [loadingUsers, setLoadingUsers] = useState(false);
   const [legalTab, setLegalTab] = useState<LegalTab | null>(null);
+  const [inTelegramApp, setInTelegramApp] = useState(() => isTelegramMiniApp());
+  const [tgUser, setTgUser] = useState<TelegramLaunchUser | null>(() => getTelegramUser());
 
   const isAdmin =
     Boolean(user?.emailVerified) &&
@@ -203,11 +216,30 @@ function MainWorkspace() {
   }, []);
 
   useEffect(() => {
+    const cleanupTg = initTelegramMiniApp();
+    const detected = isTelegramMiniApp();
+    setInTelegramApp(detected);
+    setTgUser(getTelegramUser());
+
+    if (detected) {
+      const initData = getTelegramInitData();
+      if (initData) {
+        void fetch('/api/telegram/verify', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ initData }),
+        }).catch(() => {
+          // Optional verification; UI works seamlessly even if TELEGRAM_BOT_TOKEN is unset
+        });
+      }
+    }
+
     void fetchSlate(true);
     void fetchPublicSiteSettings().then((loaded) => {
       setSiteSettings(loaded);
     });
     return () => {
+      cleanupTg();
       if (enrichPollTimerRef.current !== null) {
         window.clearTimeout(enrichPollTimerRef.current);
       }
@@ -377,6 +409,34 @@ function MainWorkspace() {
     return () => document.removeEventListener('keydown', onKeyDown);
   }, [showSignOutModal, showSignInPromptModal, loadingAction]);
 
+  // Native Telegram BackButton sync for modals and secondary views
+  useEffect(() => {
+    if (!inTelegramApp) return;
+    const canGoBack =
+      Boolean(legalTab) ||
+      showSignInPromptModal ||
+      showSignOutModal ||
+      activeTab !== 'pronostics';
+    return syncTelegramBackButton(canGoBack, () => {
+      if (legalTab) {
+        setLegalTab(null);
+      } else if (showSignInPromptModal && !loadingAction) {
+        setShowSignInPromptModal(false);
+      } else if (showSignOutModal && !loadingAction) {
+        setShowSignOutModal(false);
+      } else if (activeTab !== 'pronostics') {
+        setActiveTab('pronostics');
+      }
+    });
+  }, [
+    inTelegramApp,
+    legalTab,
+    showSignInPromptModal,
+    showSignOutModal,
+    activeTab,
+    loadingAction,
+  ]);
+
   const handleConfirmSignOut = async () => {
     try {
       await signOutUser();
@@ -416,25 +476,45 @@ function MainWorkspace() {
       <div className="relative z-10 min-h-screen flex flex-col">
         <Header
           activeTab={activeTab}
-          onNavigate={setActiveTab}
+          onNavigate={(tab) => {
+            hapticFeedback('selection');
+            setActiveTab(tab);
+          }}
           onRequestSignOut={() => setShowSignOutModal(true)}
           isAdmin={isAdmin}
+          inTelegramApp={inTelegramApp}
         />
 
-        <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-8">
+        <main
+          className={`flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 ${
+            inTelegramApp ? 'py-5 pb-24' : 'py-8'
+          }`}
+        >
           {authError && (
             <div
               role="alert"
-              className="mb-6 p-4 bg-red-950/92 border border-red-800 rounded-xl flex items-center justify-between gap-4 text-sm text-red-200"
+              className="mb-6 p-4 bg-red-950/92 border border-red-800 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-sm text-red-200"
             >
               <span>{authError}</span>
-              <button
-                type="button"
-                onClick={clearAuthError}
-                className="text-xs font-semibold underline cursor-pointer shrink-0"
-              >
-                Fermer
-              </button>
+              <div className="flex items-center gap-3 shrink-0">
+                {inTelegramApp && (
+                  <button
+                    type="button"
+                    onClick={openCurrentAppInBrowser}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-400 text-slate-950 text-xs font-semibold hover:bg-emerald-300 transition-colors cursor-pointer"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    Ouvrir dans le navigateur
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={clearAuthError}
+                  className="text-xs font-semibold underline cursor-pointer shrink-0"
+                >
+                  Fermer
+                </button>
+              </div>
             </div>
           )}
 
@@ -455,6 +535,7 @@ function MainWorkspace() {
               hasProAccess={hasProAccess}
               planLabel={planLabel}
               dailyFreeStatus={effectiveDailyFreeStatus}
+              telegramFirstName={inTelegramApp ? tgUser?.firstName || null : null}
               onNavigateUpgrade={handleRequestUpgrade}
             />
           )}
@@ -593,6 +674,12 @@ function MainWorkspace() {
                         rel="noopener noreferrer"
                         aria-label={social.name}
                         title={social.name}
+                        onClick={(e) => {
+                          if (inTelegramApp) {
+                            e.preventDefault();
+                            openExternalSafeUrl(social.url);
+                          }
+                        }}
                         className="w-9 h-9 rounded-lg border border-emerald-500/35 bg-[#090F1B]/90 text-emerald-400 hover:bg-emerald-500/15 hover:border-emerald-400 inline-flex items-center justify-center transition-colors"
                       >
                         <svg viewBox="0 0 24 24" fill="currentColor" className="w-4 h-4" aria-hidden="true">
@@ -624,6 +711,87 @@ function MainWorkspace() {
           </div>
         </footer>
       </div>
+
+      {/* Thumb-friendly Bottom Bar exclusively when launched inside Telegram Mini App */}
+      {inTelegramApp && (
+        <nav
+          aria-label="Navigation Mini App"
+          className="fixed bottom-0 inset-x-0 z-40 bg-[#080D17]/95 backdrop-blur-md border-t border-slate-800/90 pb-[var(--tg-safe-bottom)]"
+        >
+          <div
+            className={`max-w-lg mx-auto grid ${
+              isAdmin ? 'grid-cols-4' : 'grid-cols-3'
+            } h-14 items-center`}
+          >
+            <button
+              type="button"
+              onClick={() => {
+                hapticFeedback('selection');
+                setActiveTab('pronostics');
+              }}
+              className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors cursor-pointer ${
+                activeTab === 'pronostics'
+                  ? 'text-emerald-400'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Trophy className="w-4 h-4" />
+              <span>Matchs</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                hapticFeedback('selection');
+                handleRequestUpgrade();
+              }}
+              className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors cursor-pointer ${
+                activeTab === 'abonnement'
+                  ? 'text-amber-400'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Crown className="w-4 h-4" />
+              <span>{hasProAccess ? 'Mon Pass' : 'Pass Pro'}</span>
+            </button>
+
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() => {
+                  hapticFeedback('selection');
+                  setActiveTab('admin');
+                }}
+                className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors cursor-pointer ${
+                  activeTab === 'admin'
+                    ? 'text-emerald-400'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <ShieldCheck className="w-4 h-4" />
+                <span>Admin</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              disabled={loadingAction}
+              onClick={() => {
+                hapticFeedback('light');
+                if (user) {
+                  setShowSignOutModal(true);
+                } else {
+                  void signInWithGoogle();
+                }
+              }}
+              className="min-h-[44px] flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium text-slate-400 hover:text-slate-200 transition-colors cursor-pointer disabled:opacity-50"
+            >
+              {user ? <UserCheck className="w-4 h-4 text-emerald-400" /> : <LogIn className="w-4 h-4" />}
+              <span>{user ? 'Compte' : 'Connexion'}</span>
+            </button>
+          </div>
+        </nav>
+      )}
 
       {legalTab && (
         <Suspense fallback={null}>
@@ -677,6 +845,16 @@ function MainWorkspace() {
               >
                 Annuler
               </button>
+              {inTelegramApp && (
+                <button
+                  type="button"
+                  onClick={openCurrentAppInBrowser}
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-xs sm:text-sm font-medium text-slate-100 bg-slate-800 hover:bg-slate-700 border border-slate-600 rounded-xl transition-colors cursor-pointer"
+                >
+                  <ExternalLink className="w-4 h-4" />
+                  Navigateur
+                </button>
+              )}
               <button
                 type="button"
                 disabled={loadingAction}

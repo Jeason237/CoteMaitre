@@ -2,12 +2,14 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   CheckCircle2,
   Clock,
+  Copy,
   Crown,
   Globe,
   RefreshCw,
   Save,
   Scale,
   Search,
+  Send,
   ShieldCheck,
   TrendingUp,
   UserPlus,
@@ -157,6 +159,9 @@ export function AdminDashboard({
   const [socialDraft, setSocialDraft] = useState<SiteSettings>(siteSettings);
   const [socialError, setSocialError] = useState<string | null>(null);
   const [socialSavedOk, setSocialSavedOk] = useState(false);
+  const [copiedMiniAppUrl, setCopiedMiniAppUrl] = useState(false);
+  const miniAppUrl =
+    typeof window !== 'undefined' ? window.location.origin : 'https://cotemaitre.onrender.com';
 
   useEffect(() => {
     setSocialDraft(siteSettings);
@@ -1392,6 +1397,44 @@ export function AdminDashboard({
             </button>
           </div>
         </form>
+      )}
+
+      {section === 'reseaux' && (
+        <div className="bg-[#0B1220]/90 border border-slate-800/90 rounded-xl p-5 sm:p-6 space-y-4 max-w-3xl">
+          <div className="flex items-start gap-3">
+            <div className="w-9 h-9 rounded-lg bg-sky-500/15 border border-sky-500/30 text-sky-300 flex items-center justify-center shrink-0">
+              <Send className="w-4 h-4" />
+            </div>
+            <div>
+              <h2 className="text-base font-semibold text-white">Mini App Telegram</h2>
+              <p className="text-xs text-slate-400 mt-1 leading-relaxed">
+                Le site s’adapte automatiquement lorsqu’il est ouvert depuis Telegram (bouton Retour natif, zones sûres écran et barre tactile en bas).
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 p-3 rounded-lg bg-slate-950/80 border border-slate-800">
+            <code className="flex-1 text-xs font-mono text-emerald-300 truncate">{miniAppUrl}</code>
+            <button
+              type="button"
+              onClick={() => {
+                void navigator.clipboard?.writeText(miniAppUrl);
+                setCopiedMiniAppUrl(true);
+                window.setTimeout(() => setCopiedMiniAppUrl(false), 2500);
+              }}
+              className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-slate-800 hover:bg-slate-700 text-white transition-colors cursor-pointer shrink-0"
+            >
+              <Copy className="w-3.5 h-3.5" />
+              {copiedMiniAppUrl ? 'Lien copié' : 'Copier l’URL Web App'}
+            </button>
+          </div>
+
+          <ol className="text-xs text-slate-300 space-y-1.5 list-decimal list-inside leading-relaxed">
+            <li>Sur Telegram, ouvrez <strong>@BotFather</strong> et créez un bot avec <code className="font-mono text-slate-200">/newbot</code> (ou choisissez votre bot existant).</li>
+            <li>Envoyez <code className="font-mono text-slate-200">/newapp</code> (ou configurez <strong>Bot Settings → Menu Button</strong>) et collez l’URL Web App ci-dessus une fois le site en ligne sur Render.</li>
+            <li>Ajoutez aussi le domaine Render dans Firebase Console (Authentication → Domaines autorisés).</li>
+          </ol>
+        </div>
       )}
     </div>
   );
